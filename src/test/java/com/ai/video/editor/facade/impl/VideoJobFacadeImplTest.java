@@ -40,8 +40,6 @@ class VideoJobFacadeImplTest {
         assertEquals(VideoJobStatus.WAITING_FOR_RECORDING, response.getStatus());
         String savedRequest = Files.readString(jobDirectory.resolve("request.json"));
         assertTrue(savedRequest.contains("\"jobId\" : \"job-1\""));
-        assertTrue(Files.readString(jobDirectory.resolve("chess-agent-response.json"))
-                .contains("\"commentaryStatus\" : \"SUCCESS\""));
         assertTrue(Files.readString(jobDirectory.resolve("status.json"))
                 .contains("\"status\" : \"WAITING_FOR_RECORDING\""));
         try (Stream<Path> files = Files.list(tempDirectory)) {

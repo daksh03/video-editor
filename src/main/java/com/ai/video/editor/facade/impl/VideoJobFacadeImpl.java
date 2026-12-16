@@ -34,7 +34,6 @@ import java.util.stream.Stream;
 @Slf4j
 public class VideoJobFacadeImpl implements VideoJobFacade {
     private static final String REQUEST_FILE = "request.json";
-    private static final String CHESS_RESPONSE_FILE = "chess-agent-response.json";
     private static final String STATUS_FILE = "status.json";
     private static final String JOBS_LOCK_FILE = ".jobs.lock";
 
@@ -86,10 +85,6 @@ public class VideoJobFacadeImpl implements VideoJobFacade {
                 temporaryDirectory = Files.createTempDirectory(jobsDirectory, ".tmp-job-");
                 objectMapper.writerWithDefaultPrettyPrinter()
                         .writeValue(temporaryDirectory.resolve(REQUEST_FILE).toFile(), request);
-                objectMapper.writerWithDefaultPrettyPrinter()
-                        .writeValue(
-                                temporaryDirectory.resolve(CHESS_RESPONSE_FILE).toFile(),
-                                request.getChessResponse());
                 writeStatus(temporaryDirectory, jobId, VideoJobStatus.WAITING_FOR_RECORDING);
                 moveJobDirectory(temporaryDirectory, jobDirectory, jobId);
                 temporaryDirectory = null;
