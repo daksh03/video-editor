@@ -49,7 +49,7 @@ public class VideoJobFacadeImpl implements VideoJobFacade {
     }
 
     /**
-     * Accepts a request if neither its job ID nor recording filename is already in use.
+     * Accepts a request if its job ID is not already in use.
      *
      * @return the accepted job ID and its initial status
      * @throws ResponseStatusException if the request is invalid, conflicts with an existing
@@ -64,7 +64,6 @@ public class VideoJobFacadeImpl implements VideoJobFacade {
         if (request.getChessResponse() == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A chess agent response is required");
         }
-        String recordingFileName = getRecordingFileName(request.getRecordingFile());
 
         String jobId = request.getJobId();
         Path jobDirectory = jobsDirectory.resolve(jobId).normalize();
@@ -84,18 +83,15 @@ public class VideoJobFacadeImpl implements VideoJobFacade {
                     throw new ResponseStatusException(
                             HttpStatus.CONFLICT, "A job with this jobId already exists");
                 }
-                if (hasRecordingFileName(recordingFileName)) {
-                    log.warn("Rejecting video job {} because its recording filename is already in use", jobId);
-                    throw new ResponseStatusException(
-                            HttpStatus.CONFLICT, "A job with this recording filename already exists");
-                }
 
                 temporaryDirectory = Files.createTempDirectory(jobsDirectory, ".tmp-job-");
                 objectMapper.writerWithDefaultPrettyPrinter()
                         .writeValue(temporaryDirectory.resolve(REQUEST_FILE).toFile(), request);
                 objectMapper.writerWithDefaultPrettyPrinter()
-                        .writeValue(temporaryDirectory.resolve(CHESS_RESPONSE_FILE).toFile(), request.getChessResponse());
-                writeStatus(temporaryDirectory, jobId, recordingFileName, VideoJobStatus.RECEIVED);
+                        .writeValue(
+                                temporaryDirectory.resolve(CHESS_RESPONSE_FILE).toFile(),
+                                request.getChessResponse());
+                writeStatus(temporaryDirectory, jobId, VideoJobStatus.RECEIVED);
                 moveJobDirectory(temporaryDirectory, jobDirectory, jobId);
                 temporaryDirectory = null;
             }
@@ -116,51 +112,11 @@ public class VideoJobFacadeImpl implements VideoJobFacade {
         return new VideoJobResponse(jobId, VideoJobStatus.RECEIVED, "Job accepted");
     }
 
-    /**
-     * Extracts a path-independent recording name, accepting both Windows and Unix separators.
-     */
-    private String getRecordingFileName(String recordingFile) {
-        if (recordingFile == null || recordingFile.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A recordingFile is required");
-        }
-        String normalizedPath = recordingFile.trim().replace('\\', '/');
-        String fileName = normalizedPath.substring(normalizedPath.lastIndexOf('/') + 1);
-        if (fileName.isBlank() || fileName.equals(".") || fileName.equals("..")) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A recording filename is required");
-        }
-        return fileName;
-    }
-
-    /**
-     * Checks committed job metadata for a case-insensitive filename match.
-     * The caller holds the jobs-directory lock while checking and committing a job.
-     */
-    private boolean hasRecordingFileName(String recordingFileName) throws IOException {
-        try (Stream<Path> jobDirectories = Files.list(jobsDirectory)) {
-            for (Path jobDirectory : jobDirectories
-                    .filter(Files::isDirectory)
-                    .filter(path -> !path.getFileName().toString().startsWith("."))
-                    .toList()) {
-                Path statusFile = jobDirectory.resolve(STATUS_FILE);
-                if (!Files.isRegularFile(statusFile)) {
-                    continue;
-                }
-                Map<?, ?> status = objectMapper.readValue(statusFile.toFile(), Map.class);
-                Object existingFileName = status.get("recordingFileName");
-                if (existingFileName instanceof String name && name.equalsIgnoreCase(recordingFileName)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    /** Writes the initial or updated status together with metadata used for duplicate checks. */
-    private void writeStatus(
-            Path jobDirectory, String jobId, String recordingFileName, VideoJobStatus status) throws IOException {
+    /** Writes the job ID and its initial or updated status. */
+    private void writeStatus(Path jobDirectory, String jobId, VideoJobStatus status) throws IOException {
         objectMapper.writerWithDefaultPrettyPrinter()
                 .writeValue(jobDirectory.resolve(STATUS_FILE).toFile(),
-                        Map.of("jobId", jobId, "recordingFileName", recordingFileName, "status", status));
+                        Map.of("jobId", jobId, "status", status));
     }
 
     /**
