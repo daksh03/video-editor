@@ -7,15 +7,9 @@ import java.util.List;
 @Data
 public class ChessAgentResponse {
     private String commentaryStatus;
-    private Commentary commentary;
+    private CommentaryData commentary;
     private String commentaryError;
-
-    @Data
-    public static class Commentary {
-        private String intro;
-        private List<CommentaryLine> commentary;
-        private String outro;
-    }
+    private String analysis;
 
     @Data
     public static class CommentaryLine {

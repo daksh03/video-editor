@@ -8,4 +8,5 @@ import java.util.List;
 public class VideoJobRequest {
     private String jobId;
     private String recordingFile;
+    private ChessAgentResponse chessResponse;
 }
