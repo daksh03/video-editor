@@ -1,5 +1,6 @@
 package com.ai.video.editor.facade.impl;
 
+import com.ai.video.editor.controller.EditorController;
 import com.ai.video.editor.dto.ChessAgentResponse;
 import com.ai.video.editor.dto.VideoJobRequest;
 import com.ai.video.editor.enums.VideoJobStatus;
@@ -29,32 +30,46 @@ class VideoJobFacadeImplTest {
     Path tempDirectory;
 
     @Test
-    void createsJobFilesAndReturnsReceivedStatus() throws IOException {
+    void createsJobFilesAndReturnsWaitingForRecordingStatus() throws IOException {
         VideoJobFacadeImpl videoJobFacade = newVideoJobFacade();
 
         var response = videoJobFacade.receiveVideoRequest(requestFor("job-1"));
 
         Path jobDirectory = tempDirectory.resolve("job-1");
         assertEquals("job-1", response.getJobId());
-        assertEquals(VideoJobStatus.RECEIVED, response.getStatus());
+        assertEquals(VideoJobStatus.WAITING_FOR_RECORDING, response.getStatus());
         String savedRequest = Files.readString(jobDirectory.resolve("request.json"));
         assertTrue(savedRequest.contains("\"jobId\" : \"job-1\""));
         assertTrue(Files.readString(jobDirectory.resolve("chess-agent-response.json"))
                 .contains("\"commentaryStatus\" : \"SUCCESS\""));
-        assertTrue(Files.readString(jobDirectory.resolve("status.json")).contains("\"status\" : \"RECEIVED\""));
+        assertTrue(Files.readString(jobDirectory.resolve("status.json"))
+                .contains("\"status\" : \"WAITING_FOR_RECORDING\""));
         try (Stream<Path> files = Files.list(tempDirectory)) {
             assertTrue(files.noneMatch(path -> path.getFileName().toString().startsWith(".tmp-job-")));
         }
     }
 
     @Test
-    void rejectsDuplicateJobIds() {
+    void identicalRepeatedRequestReturnsAccepted() {
         VideoJobFacadeImpl videoJobFacade = newVideoJobFacade();
-        videoJobFacade.receiveVideoRequest(requestFor("job-1"));
+        EditorController controller = new EditorController();
+        controller.setVideoJobFacade(videoJobFacade);
+        controller.receiveVideoRequest(requestFor("job-1"));
+
+        var response = controller.receiveVideoRequest(requestFor("job-1"));
+
+        assertEquals(HttpStatus.ACCEPTED, response.getStatusCode());
+        assertEquals(VideoJobStatus.WAITING_FOR_RECORDING, response.getBody().getStatus());
+    }
+
+    @Test
+    void repeatedRequestWithDifferentPayloadReturnsConflict() {
+        VideoJobFacadeImpl videoJobFacade = newVideoJobFacade();
+        videoJobFacade.receiveVideoRequest(requestFor("job-1", "SUCCESS"));
 
         ResponseStatusException exception = assertThrows(
                 ResponseStatusException.class,
-                () -> videoJobFacade.receiveVideoRequest(requestFor("job-1")));
+                () -> videoJobFacade.receiveVideoRequest(requestFor("job-1", "FAILED")));
 
         assertEquals(HttpStatus.CONFLICT, exception.getStatusCode());
     }
@@ -64,8 +79,12 @@ class VideoJobFacadeImplTest {
     }
 
     private VideoJobRequest requestFor(String jobId) {
+        return requestFor(jobId, "SUCCESS");
+    }
+
+    private VideoJobRequest requestFor(String jobId, String commentaryStatus) {
         var chessResponse = new ChessAgentResponse();
-        chessResponse.setCommentaryStatus("SUCCESS");
+        chessResponse.setCommentaryStatus(commentaryStatus);
 
         var request = new VideoJobRequest();
         request.setJobId(jobId);

@@ -6,6 +6,7 @@ import java.util.List;
 
 @Data
 public class CommentaryData {
-    private String hook;
+    private String intro;
     private List<CommentaryItem> commentary;
+    private String outro;
 }

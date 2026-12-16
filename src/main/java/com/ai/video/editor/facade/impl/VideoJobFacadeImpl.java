@@ -49,7 +49,8 @@ public class VideoJobFacadeImpl implements VideoJobFacade {
     }
 
     /**
-     * Accepts a request if its job ID is not already in use.
+     * Accepts a new job, reuses an existing job for an identical request, and rejects
+     * an existing job ID when the submitted payload differs.
      *
      * @return the accepted job ID and its initial status
      * @throws ResponseStatusException if the request is invalid, conflicts with an existing
@@ -79,9 +80,7 @@ public class VideoJobFacadeImpl implements VideoJobFacade {
                     lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                  FileLock ignored = lockChannel.lock()) {
                 if (Files.exists(jobDirectory)) {
-                    log.warn("Rejecting video job because jobId {} already exists", jobId);
-                    throw new ResponseStatusException(
-                            HttpStatus.CONFLICT, "A job with this jobId already exists");
+                    return handleExistingJob(jobDirectory, request, jobId);
                 }
 
                 temporaryDirectory = Files.createTempDirectory(jobsDirectory, ".tmp-job-");
@@ -91,7 +90,7 @@ public class VideoJobFacadeImpl implements VideoJobFacade {
                         .writeValue(
                                 temporaryDirectory.resolve(CHESS_RESPONSE_FILE).toFile(),
                                 request.getChessResponse());
-                writeStatus(temporaryDirectory, jobId, VideoJobStatus.RECEIVED);
+                writeStatus(temporaryDirectory, jobId, VideoJobStatus.WAITING_FOR_RECORDING);
                 moveJobDirectory(temporaryDirectory, jobDirectory, jobId);
                 temporaryDirectory = null;
             }
@@ -109,7 +108,46 @@ public class VideoJobFacadeImpl implements VideoJobFacade {
         }
 
         log.info("Accepted video job {}", jobId);
-        return new VideoJobResponse(jobId, VideoJobStatus.RECEIVED, "Job accepted");
+        return new VideoJobResponse(jobId, VideoJobStatus.WAITING_FOR_RECORDING, "Job accepted");
+    }
+
+    /**
+     * Reuses an existing job for an identical request; a changed payload conflicts.
+     * The persisted status is returned so retries reflect the job's current state.
+     */
+    private VideoJobResponse handleExistingJob(
+            Path jobDirectory, VideoJobRequest request, String jobId) throws IOException {
+        Path requestFile = jobDirectory.resolve(REQUEST_FILE);
+        if (!Files.isRegularFile(requestFile)) {
+            log.warn("Rejecting duplicate jobId {} because its saved request is missing", jobId);
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "A job with this jobId already exists");
+        }
+
+        VideoJobRequest savedRequest = objectMapper.readValue(requestFile.toFile(), VideoJobRequest.class);
+        if (!savedRequest.equals(request)) {
+            log.warn("Rejecting duplicate jobId {} because the payload differs", jobId);
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "A job with this jobId already exists with a different payload");
+        }
+
+        VideoJobStatus status = readStatus(jobDirectory);
+        log.info("Returning existing job {} for an identical request with status {}", jobId, status);
+        return new VideoJobResponse(jobId, status, "Job already accepted");
+    }
+
+    /** Reads and validates the status persisted for an existing job. */
+    private VideoJobStatus readStatus(Path jobDirectory) throws IOException {
+        Map<?, ?> statusDocument = objectMapper.readValue(
+                jobDirectory.resolve(STATUS_FILE).toFile(), Map.class);
+        Object statusValue = statusDocument.get("status");
+        if (!(statusValue instanceof String statusName)) {
+            throw new IOException("Saved job status is missing or invalid");
+        }
+        try {
+            return VideoJobStatus.valueOf(statusName);
+        } catch (IllegalArgumentException exception) {
+            throw new IOException("Saved job status is not recognized", exception);
+        }
     }
 
     /** Writes the job ID and its initial or updated status. */
