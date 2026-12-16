@@ -9,11 +9,5 @@ public class ChessAgentResponse {
     private String commentaryStatus;
     private CommentaryData commentary;
     private String commentaryError;
-    private String analysis;
-
-    @Data
-    public static class CommentaryLine {
-        private int ply;
-        private String text;
-    }
+    private ChessAnalysis analysis;
 }
