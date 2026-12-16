@@ -8,6 +8,4 @@ import java.util.List;
 public class VideoJobRequest {
     private String jobId;
     private String recordingFile;
-    private String hook;
-    private List<CommentaryItem> commentary;
 }
