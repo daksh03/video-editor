@@ -12,5 +12,4 @@ public class ImportantMoment {
     private Integer mateAfter;
     private Integer bestMoveMate;
     private Integer playedMoveMate;
-    private String text;
 }
