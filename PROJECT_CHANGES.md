@@ -10,3 +10,4 @@
 - `status.json` records the job ID and status. `VideoJobRequest` no longer includes `recordingFile`; duplicate checks are by `jobId` only.
 - Added logging and documentation for the persistence flow, plus tests for file creation, temporary-directory publication, and idempotent/conflicting duplicate requests.
 - Updated the commentary DTO to match the chess-agent contract (`intro`, `commentary`, optional `outro`) and added endpoint deserialization coverage.
+- Added `VideoInspectionService` and `VideoMetadata` for ffprobe-based video/audio stream inspection; recording and ffprobe locations are configurable through application properties.

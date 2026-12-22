@@ -5,3 +5,5 @@ target/
 *.mp4
 *.mov
 *.mkv
+*.cmd
+recordings/
