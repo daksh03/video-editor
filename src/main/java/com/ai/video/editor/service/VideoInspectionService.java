@@ -2,6 +2,7 @@ package com.ai.video.editor.service;
 
 import com.ai.video.editor.dto.VideoMetadata;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
@@ -13,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Inspects recordings with ffprobe and maps its stream data to {@link VideoMetadata}.
@@ -23,14 +25,25 @@ public class VideoInspectionService {
     private final ObjectMapper objectMapper;
     private final Path recordingDirectory;
     private final String ffprobePath;
+    private final long ffprobeTimeoutMs;
 
+    @Autowired
     public VideoInspectionService(
             ObjectMapper objectMapper,
             @Value("${video.recording.path:recordings}") String recordingPath,
-            @Value("${video.ffprobe.path:ffprobe}") String ffprobePath) {
+            @Value("${video.ffprobe.path:ffprobe}") String ffprobePath,
+            @Value("${video.ffprobe.timeout-ms:120000}") long ffprobeTimeoutMs) {
+        if (ffprobeTimeoutMs <= 0) {
+            throw new IllegalArgumentException("ffprobe timeout must be greater than zero");
+        }
         this.objectMapper = objectMapper;
         this.recordingDirectory = Path.of(recordingPath).toAbsolutePath().normalize();
         this.ffprobePath = ffprobePath;
+        this.ffprobeTimeoutMs = ffprobeTimeoutMs;
+    }
+
+    public VideoInspectionService(ObjectMapper objectMapper, String recordingPath, String ffprobePath) {
+        this(objectMapper, recordingPath, ffprobePath, 120_000);
     }
 
     /**
@@ -115,33 +128,43 @@ public class VideoInspectionService {
     }
 
     private String executeFfprobe(Path recording) throws IOException {
-        Process process = new ProcessBuilder(
-                ffprobePath,
-                "-v", "error",
-                "-show_entries",
-                "format=duration:stream=codec_type,codec_name,width,height,duration,avg_frame_rate,r_frame_rate,channels",
-                "-of", "json",
-                recording.toString())
-                .redirectErrorStream(true)
-                .start();
-
-        String output;
-        try (var processOutput = process.getInputStream()) {
-            output = new String(processOutput.readAllBytes(), StandardCharsets.UTF_8);
-        }
-
+        Path outputFile = Files.createTempFile("ffprobe-", ".out");
         try {
-            int exitCode = process.waitFor();
+            Process process = new ProcessBuilder(
+                    ffprobePath,
+                    "-v", "error",
+                    "-show_entries",
+                    "format=duration:stream=codec_type,codec_name,width,height,duration,avg_frame_rate,r_frame_rate,channels",
+                    "-of", "json",
+                    recording.toString())
+                    .redirectErrorStream(true)
+                    .redirectOutput(outputFile.toFile())
+                    .start();
+
+            boolean completed;
+            try {
+                completed = process.waitFor(ffprobeTimeoutMs, TimeUnit.MILLISECONDS);
+                if (!completed) {
+                    process.destroyForcibly();
+                    process.waitFor();
+                    throw new IOException("ffprobe timed out after " + ffprobeTimeoutMs + " ms");
+                }
+            } catch (InterruptedException exception) {
+                process.destroyForcibly();
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while waiting for ffprobe", exception);
+            }
+
+            String output = Files.readString(outputFile, StandardCharsets.UTF_8);
+            int exitCode = process.exitValue();
             if (exitCode != 0) {
                 log.error("ffprobe failed with exit code {} while inspecting a recording", exitCode);
                 throw new IOException("ffprobe failed with exit code " + exitCode + ": " + output.trim());
             }
-        } catch (InterruptedException exception) {
-            process.destroyForcibly();
-            Thread.currentThread().interrupt();
-            throw new IOException("Interrupted while waiting for ffprobe", exception);
+            return output;
+        } finally {
+            Files.deleteIfExists(outputFile);
         }
-        return output;
     }
 
     private double parseDuration(String value) throws IOException {

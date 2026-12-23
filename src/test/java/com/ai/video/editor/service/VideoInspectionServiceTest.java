@@ -2,6 +2,7 @@ package com.ai.video.editor.service;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.Assumptions;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import tools.jackson.databind.ObjectMapper;
@@ -13,6 +14,7 @@ import java.nio.file.Path;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest
 class VideoInspectionServiceTest {
@@ -30,6 +32,23 @@ class VideoInspectionServiceTest {
         VideoInspectionService service = new VideoInspectionService(objectMapper, recordings.toString(), "ffprobe");
 
         assertThrows(IllegalArgumentException.class, () -> service.inspectVideo("linked.mp4"));
+    }
+
+    @Test
+    void stopsFfprobeWhenConfiguredTimeoutExpires() throws IOException {
+        Assumptions.assumeTrue(Files.isExecutable(Path.of("/bin/sh"))
+                && Files.isExecutable(Path.of("/bin/sleep")));
+        Path recordings = Files.createDirectory(temporaryDirectory.resolve("timeout-recordings"));
+        Files.writeString(recordings.resolve("video.mp4"), "video");
+        Path slowFfprobe = Files.writeString(temporaryDirectory.resolve("slow-ffprobe"),
+                "#!/bin/sh\nexec /bin/sleep 5\n");
+        assertTrue(slowFfprobe.toFile().setExecutable(true));
+        VideoInspectionService service =
+                new VideoInspectionService(objectMapper, recordings.toString(), slowFfprobe.toString(), 100);
+
+        IOException exception = assertThrows(IOException.class, () -> service.inspectVideo("video.mp4"));
+
+        assertTrue(exception.getMessage().contains("timed out"));
     }
 
     @Test
