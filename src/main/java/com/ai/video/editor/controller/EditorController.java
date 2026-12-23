@@ -3,10 +3,12 @@ package com.ai.video.editor.controller;
 import com.ai.video.editor.dto.FrameExtractionRequest;
 import com.ai.video.editor.dto.RecordingInfo;
 import com.ai.video.editor.dto.RecordingSelectionRequest;
+import com.ai.video.editor.dto.ScreenSamplingResult;
 import com.ai.video.editor.dto.VideoJobRequest;
 import com.ai.video.editor.dto.VideoJobResponse;
 import com.ai.video.editor.facade.FrameExtractionFacade;
 import com.ai.video.editor.facade.RecordingDiscoveryFacade;
+import com.ai.video.editor.facade.ScreenSamplingFacade;
 import com.ai.video.editor.facade.VideoJobFacade;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -28,15 +30,18 @@ public class EditorController {
     private VideoJobFacade videoJobFacade;
     private RecordingDiscoveryFacade recordingDiscoveryFacade;
     private FrameExtractionFacade frameExtractionFacade;
+    private ScreenSamplingFacade screenSamplingFacade;
 
     @Autowired
     public EditorController(
             VideoJobFacade videoJobFacade,
             RecordingDiscoveryFacade recordingDiscoveryFacade,
-            FrameExtractionFacade frameExtractionFacade) {
+            FrameExtractionFacade frameExtractionFacade,
+            ScreenSamplingFacade screenSamplingFacade) {
         this.videoJobFacade = videoJobFacade;
         this.recordingDiscoveryFacade = recordingDiscoveryFacade;
         this.frameExtractionFacade = frameExtractionFacade;
+        this.screenSamplingFacade = screenSamplingFacade;
     }
 
     public EditorController() {
@@ -52,6 +57,10 @@ public class EditorController {
 
     public void setFrameExtractionFacade(FrameExtractionFacade frameExtractionFacade) {
         this.frameExtractionFacade = frameExtractionFacade;
+    }
+
+    public void setScreenSamplingFacade(ScreenSamplingFacade screenSamplingFacade) {
+        this.screenSamplingFacade = screenSamplingFacade;
     }
 
     @GetMapping("/api/recordings")
@@ -93,6 +102,22 @@ public class EditorController {
             log.warn("Frame extraction failed for video job {}", jobId, exception);
             throw new ResponseStatusException(
                     HttpStatus.UNPROCESSABLE_ENTITY, "Frame extraction failed for this video job", exception);
+        }
+    }
+
+    @PostMapping("/api/video-jobs/{jobId}/screen-samples")
+    public ResponseEntity<ScreenSamplingResult> sampleScreens(@PathVariable String jobId) {
+        if (jobId == null || !jobId.matches("[A-Za-z0-9][A-Za-z0-9._-]*")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A valid jobId is required");
+        }
+        try {
+            return ResponseEntity.ok(screenSamplingFacade.sampleScreens(jobId));
+        } catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, exception.getMessage(), exception);
+        } catch (IOException exception) {
+            log.warn("Screen sampling failed for video job {}", jobId, exception);
+            throw new ResponseStatusException(
+                    HttpStatus.UNPROCESSABLE_ENTITY, "Screen sampling failed for this video job", exception);
         }
     }
 
