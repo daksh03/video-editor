@@ -7,3 +7,4 @@
 - Added configurable `video.ffmpeg.path` and `video.ffmpeg.timeout-ms` properties.
 - Updated frame extraction to load the job-associated recording from `metadata.json` and store frames under `working/frames/`.
 - Frame extraction also ensures the job's sibling `output/` directory exists.
+- Added `POST /api/video-jobs/{jobId}/frames` to validate job IDs, extract requested timestamps, and return generated frame filenames.

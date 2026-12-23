@@ -1,11 +1,14 @@
 package com.ai.video.editor.controller;
 
+import com.ai.video.editor.dto.FrameExtractionRequest;
 import com.ai.video.editor.dto.RecordingInfo;
 import com.ai.video.editor.dto.RecordingSelectionRequest;
 import com.ai.video.editor.dto.VideoJobRequest;
 import com.ai.video.editor.dto.VideoJobResponse;
+import com.ai.video.editor.facade.FrameExtractionFacade;
 import com.ai.video.editor.facade.RecordingDiscoveryFacade;
 import com.ai.video.editor.facade.VideoJobFacade;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -16,21 +19,39 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.io.IOException;
 import java.util.List;
 
 @RestController
+@Slf4j
 public class EditorController {
     private VideoJobFacade videoJobFacade;
     private RecordingDiscoveryFacade recordingDiscoveryFacade;
+    private FrameExtractionFacade frameExtractionFacade;
 
     @Autowired
+    public EditorController(
+            VideoJobFacade videoJobFacade,
+            RecordingDiscoveryFacade recordingDiscoveryFacade,
+            FrameExtractionFacade frameExtractionFacade) {
+        this.videoJobFacade = videoJobFacade;
+        this.recordingDiscoveryFacade = recordingDiscoveryFacade;
+        this.frameExtractionFacade = frameExtractionFacade;
+    }
+
+    public EditorController() {
+    }
+
     public void setVideoJobFacade(VideoJobFacade videoJobFacade) {
         this.videoJobFacade = videoJobFacade;
     }
 
-    @Autowired
     public void setRecordingDiscoveryFacade(RecordingDiscoveryFacade recordingDiscoveryFacade) {
         this.recordingDiscoveryFacade = recordingDiscoveryFacade;
+    }
+
+    public void setFrameExtractionFacade(FrameExtractionFacade frameExtractionFacade) {
+        this.frameExtractionFacade = frameExtractionFacade;
     }
 
     @GetMapping("/api/recordings")
@@ -46,6 +67,33 @@ public class EditorController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A recording filename is required");
         }
         return ResponseEntity.ok(videoJobFacade.associateRecording(jobId, request.fileName()));
+    }
+
+    @PostMapping("/api/video-jobs/{jobId}/frames")
+    public ResponseEntity<List<String>> extractFrames(
+            @PathVariable String jobId,
+            @RequestBody FrameExtractionRequest request) {
+        if (jobId == null || !jobId.matches("[A-Za-z0-9][A-Za-z0-9._-]*")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A valid jobId is required");
+        }
+        if (request == null || request.timestampsSeconds() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Frame timestamps are required");
+        }
+
+        try {
+            List<String> fileNames = frameExtractionFacade
+                    .extractFrames(jobId, request.timestampsSeconds())
+                    .stream()
+                    .map(path -> path.getFileName().toString())
+                    .toList();
+            return ResponseEntity.ok(fileNames);
+        } catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, exception.getMessage(), exception);
+        } catch (IOException exception) {
+            log.warn("Frame extraction failed for video job {}", jobId, exception);
+            throw new ResponseStatusException(
+                    HttpStatus.UNPROCESSABLE_ENTITY, "Frame extraction failed for this video job", exception);
+        }
     }
 
     @PostMapping("/video-request")
