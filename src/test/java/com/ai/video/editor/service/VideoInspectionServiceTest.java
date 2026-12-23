@@ -1,19 +1,36 @@
 package com.ai.video.editor.service;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @SpringBootTest
 class VideoInspectionServiceTest {
     @Autowired
     private ObjectMapper objectMapper;
+
+    @TempDir
+    Path temporaryDirectory;
+
+    @Test
+    void rejectsRecordingSymlinkThatResolvesOutsideConfiguredDirectory() throws IOException {
+        Path recordings = Files.createDirectory(temporaryDirectory.resolve("recordings"));
+        Path externalFile = Files.writeString(temporaryDirectory.resolve("outside.mp4"), "video");
+        Files.createSymbolicLink(recordings.resolve("linked.mp4"), externalFile);
+        VideoInspectionService service = new VideoInspectionService(objectMapper, recordings.toString(), "ffprobe");
+
+        assertThrows(IllegalArgumentException.class, () -> service.inspectVideo("linked.mp4"));
+    }
 
     @Test
     void parsesVideoAndAudioMetadata() throws IOException {

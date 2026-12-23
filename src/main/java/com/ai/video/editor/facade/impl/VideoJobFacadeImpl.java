@@ -1,10 +1,16 @@
 package com.ai.video.editor.facade.impl;
 
+import com.ai.video.editor.dto.RecordingInfo;
+import com.ai.video.editor.dto.VideoJobMetadata;
 import com.ai.video.editor.dto.VideoJobRequest;
 import com.ai.video.editor.dto.VideoJobResponse;
+import com.ai.video.editor.dto.VideoMetadata;
 import com.ai.video.editor.enums.VideoJobStatus;
+import com.ai.video.editor.facade.RecordingDiscoveryFacade;
 import com.ai.video.editor.facade.VideoJobFacade;
+import com.ai.video.editor.service.VideoInspectionService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -22,6 +28,7 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Stream;
 
 /**
@@ -35,16 +42,28 @@ import java.util.stream.Stream;
 public class VideoJobFacadeImpl implements VideoJobFacade {
     private static final String REQUEST_FILE = "request.json";
     private static final String STATUS_FILE = "status.json";
+    private static final String METADATA_FILE = "metadata.json";
     private static final String JOBS_LOCK_FILE = ".jobs.lock";
 
     private final ObjectMapper objectMapper;
     private final Path jobsDirectory;
+    private final RecordingDiscoveryFacade recordingDiscoveryFacade;
+    private final VideoInspectionService videoInspectionService;
 
+    @Autowired
     public VideoJobFacadeImpl(
             ObjectMapper objectMapper,
-            @Value("${video.jobs.directory:jobs}") String jobsDirectory) {
+            @Value("${video.jobs.directory:jobs}") String jobsDirectory,
+            RecordingDiscoveryFacade recordingDiscoveryFacade,
+            VideoInspectionService videoInspectionService) {
         this.objectMapper = objectMapper;
         this.jobsDirectory = Path.of(jobsDirectory).toAbsolutePath().normalize();
+        this.recordingDiscoveryFacade = recordingDiscoveryFacade;
+        this.videoInspectionService = videoInspectionService;
+    }
+
+    public VideoJobFacadeImpl(ObjectMapper objectMapper, String jobsDirectory) {
+        this(objectMapper, jobsDirectory, null, null);
     }
 
     /**
@@ -104,6 +123,95 @@ public class VideoJobFacadeImpl implements VideoJobFacade {
 
         log.info("Accepted video job {}", jobId);
         return new VideoJobResponse(jobId, VideoJobStatus.WAITING_FOR_RECORDING, "Job accepted");
+    }
+
+    @Override
+    public synchronized VideoJobResponse associateRecording(String jobId, String fileName) {
+        if (jobId == null || !jobId.matches("[A-Za-z0-9][A-Za-z0-9._-]*")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A valid jobId is required");
+        }
+        if (!isFileName(fileName)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A recording filename is required");
+        }
+
+        Path jobDirectory;
+        VideoJobStatus currentStatus;
+        try {
+            Path realJobsDirectory = jobsDirectory.toRealPath();
+            Path requestedJobDirectory = jobsDirectory.resolve(jobId).normalize();
+            if (!requestedJobDirectory.startsWith(jobsDirectory)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid jobId");
+            }
+            jobDirectory = requestedJobDirectory.toRealPath();
+            if (!jobDirectory.startsWith(realJobsDirectory) || !Files.isDirectory(jobDirectory)) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Video job was not found");
+            }
+            currentStatus = readStatus(jobDirectory);
+        } catch (ResponseStatusException exception) {
+            throw exception;
+        } catch (IOException exception) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Video job was not found", exception);
+        }
+
+        if (currentStatus != VideoJobStatus.WAITING_FOR_RECORDING
+                && currentStatus != VideoJobStatus.RECORDING_SELECTED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "A recording cannot be selected after video processing has started");
+        }
+
+        RecordingInfo selectedRecording = findRecording(fileName);
+        VideoMetadata videoMetadata;
+        try {
+            videoMetadata = videoInspectionService.inspectVideo(fileName);
+        } catch (IOException | IllegalArgumentException exception) {
+            log.warn("Could not inspect recording {} for job {}", fileName, jobId, exception);
+            throw new ResponseStatusException(
+                    HttpStatus.UNPROCESSABLE_ENTITY, "The selected recording could not be inspected", exception);
+        }
+
+        RecordingInfo validatedRecording = findRecording(fileName);
+        if (!sameRecording(selectedRecording, validatedRecording)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "The selected recording changed during inspection; please select it again");
+        }
+
+        try {
+            objectMapper.writerWithDefaultPrettyPrinter()
+                    .writeValue(jobDirectory.resolve(METADATA_FILE).toFile(),
+                            new VideoJobMetadata(validatedRecording, videoMetadata));
+            writeStatus(jobDirectory, jobId, VideoJobStatus.RECORDING_SELECTED);
+        } catch (IOException exception) {
+            log.error("Failed to save recording selection for video job {}", jobId, exception);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "Could not save the recording selection", exception);
+        }
+
+        return new VideoJobResponse(jobId, VideoJobStatus.RECORDING_SELECTED, "Recording selected");
+    }
+
+    private RecordingInfo findRecording(String fileName) {
+        if (recordingDiscoveryFacade == null) {
+            throw new ResponseStatusException(
+                    HttpStatus.INTERNAL_SERVER_ERROR, "Recording discovery is not configured");
+        }
+        return recordingDiscoveryFacade.discoverRecordings().stream()
+                .filter(recording -> fileName.equals(recording.getFileName()))
+                .findFirst()
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "Recording was not found in the configured recordings directory"));
+    }
+
+    private boolean isFileName(String fileName) {
+        return fileName != null && !fileName.isBlank()
+                && !".".equals(fileName) && !"..".equals(fileName)
+                && !fileName.contains("/") && !fileName.contains("\\")
+                && fileName.indexOf('\0') < 0;
+    }
+
+    private boolean sameRecording(RecordingInfo first, RecordingInfo second) {
+        return Objects.equals(first.getFilePath(), second.getFilePath())
+                && first.getFileSize() == second.getFileSize()
+                && first.getLastModified() == second.getLastModified();
     }
 
     /**

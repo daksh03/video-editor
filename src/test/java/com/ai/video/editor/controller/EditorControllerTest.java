@@ -1,8 +1,10 @@
 package com.ai.video.editor.controller;
 
+import com.ai.video.editor.dto.RecordingInfo;
 import com.ai.video.editor.dto.VideoJobRequest;
 import com.ai.video.editor.dto.VideoJobResponse;
 import com.ai.video.editor.enums.VideoJobStatus;
+import com.ai.video.editor.facade.RecordingDiscoveryFacade;
 import com.ai.video.editor.facade.VideoJobFacade;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,20 +19,55 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class EditorControllerTest {
     private MockMvc mockMvc;
 
     private VideoJobFacade videoJobFacade;
+    private RecordingDiscoveryFacade recordingDiscoveryFacade;
 
     @BeforeEach
     void setUp() {
         videoJobFacade = mock(VideoJobFacade.class);
+        recordingDiscoveryFacade = mock(RecordingDiscoveryFacade.class);
         EditorController controller = new EditorController();
         controller.setVideoJobFacade(videoJobFacade);
+        controller.setRecordingDiscoveryFacade(recordingDiscoveryFacade);
         mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
+    }
+
+    @Test
+    void getRecordingsReturnsDiscoveredFileInformation() throws Exception {
+        RecordingInfo recording = new RecordingInfo();
+        recording.setFileName("game.mp4");
+        recording.setFilePath("/recordings/game.mp4");
+        recording.setFileSize(128L);
+        recording.setLastModified(1000L);
+        when(recordingDiscoveryFacade.discoverRecordings()).thenReturn(java.util.List.of(recording));
+
+        mockMvc.perform(get("/api/recordings"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].fileName").value("game.mp4"))
+                .andExpect(jsonPath("$[0].fileSize").value(128))
+                .andExpect(jsonPath("$[0].lastModified").value(1000));
+    }
+
+    @Test
+    void postRecordingSelectionPassesFilenameAndReturnsUpdatedStatus() throws Exception {
+        when(videoJobFacade.associateRecording("job-1", "game.mp4"))
+                .thenReturn(new VideoJobResponse("job-1", VideoJobStatus.RECORDING_SELECTED, "Recording selected"));
+
+        mockMvc.perform(post("/api/video-jobs/job-1/recording")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"fileName\":\"game.mp4\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("RECORDING_SELECTED"));
+
+        verify(videoJobFacade).associateRecording("job-1", "game.mp4");
     }
 
     @Test

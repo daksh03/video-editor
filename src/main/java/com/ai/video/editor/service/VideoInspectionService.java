@@ -10,6 +10,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 
@@ -48,11 +49,16 @@ public class VideoInspectionService {
         if (!recording.startsWith(recordingDirectory)) {
             throw new IllegalArgumentException("Recording path must be inside the configured recording directory");
         }
-        if (!Files.isRegularFile(recording)) {
+        Path realDirectory = recordingDirectory.toRealPath();
+        Path realRecording = recording.toRealPath();
+        if (!realRecording.startsWith(realDirectory)) {
+            throw new IllegalArgumentException("Recording path must be inside the configured recording directory");
+        }
+        if (!Files.isRegularFile(realRecording, LinkOption.NOFOLLOW_LINKS)) {
             throw new NoSuchFileException(recording.toString());
         }
 
-        String probeOutput = executeFfprobe(recording);
+        String probeOutput = executeFfprobe(realRecording);
         return parseProbeOutput(probeOutput);
     }
 
