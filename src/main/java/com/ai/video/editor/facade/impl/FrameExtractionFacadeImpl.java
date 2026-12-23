@@ -1,11 +1,13 @@
 package com.ai.video.editor.facade.impl;
 
 import com.ai.video.editor.dto.RecordingInfo;
+import com.ai.video.editor.dto.VideoJobMetadata;
 import com.ai.video.editor.facade.FrameExtractionFacade;
 import com.ai.video.editor.facade.RecordingDiscoveryFacade;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -21,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 @Service
 @Slf4j
 public class FrameExtractionFacadeImpl implements FrameExtractionFacade {
+    private final ObjectMapper objectMapper;
     private final RecordingDiscoveryFacade recordingDiscoveryFacade;
     private final Path recordingDirectory;
     private final Path jobsDirectory;
@@ -28,6 +31,7 @@ public class FrameExtractionFacadeImpl implements FrameExtractionFacade {
     private final long ffmpegTimeoutMs;
 
     public FrameExtractionFacadeImpl(
+            ObjectMapper objectMapper,
             RecordingDiscoveryFacade recordingDiscoveryFacade,
             @Value("${video.recording.path:recordings}") String recordingPath,
             @Value("${video.jobs.directory:jobs}") String jobsPath,
@@ -36,6 +40,7 @@ public class FrameExtractionFacadeImpl implements FrameExtractionFacade {
         if (ffmpegTimeoutMs <= 0) {
             throw new IllegalArgumentException("ffmpeg timeout must be greater than zero");
         }
+        this.objectMapper = objectMapper;
         this.recordingDiscoveryFacade = recordingDiscoveryFacade;
         this.recordingDirectory = Path.of(recordingPath).toAbsolutePath().normalize();
         this.jobsDirectory = Path.of(jobsPath).toAbsolutePath().normalize();
@@ -44,42 +49,32 @@ public class FrameExtractionFacadeImpl implements FrameExtractionFacade {
     }
 
     @Override
-    public List<Path> extractFrames(String jobId, String recordingFileName, List<Double> timestampsSeconds)
-            throws IOException {
-        validateRequest(jobId, recordingFileName, timestampsSeconds);
-
-        Path recording = resolveRecording(recordingFileName);
+    public List<Path> extractFrames(String jobId, List<Double> timestampsSeconds) throws IOException {
+        validateRequest(jobId, timestampsSeconds);
         Path jobDirectory = resolveJobDirectory(jobId);
-        Path framesDirectory = jobDirectory.resolve("frames");
-        Files.createDirectories(framesDirectory);
-        Path realFramesDirectory = framesDirectory.toRealPath();
-        if (!realFramesDirectory.startsWith(jobDirectory)) {
-            throw new IOException("Frames directory must be inside the video job directory");
-        }
+        VideoJobMetadata metadata = readJobMetadata(jobDirectory);
+        Path recording = resolveRecording(metadata);
+        Path workingDirectory = createJobDirectory(jobDirectory, "working");
+        Path framesDirectory = createJobDirectory(workingDirectory, "frames");
+        createJobDirectory(jobDirectory, "output");
 
         List<Path> extractedFrames = new ArrayList<>(timestampsSeconds.size());
         for (int index = 0; index < timestampsSeconds.size(); index++) {
             double timestamp = timestampsSeconds.get(index);
-            Path validatedRecording = resolveRecording(recordingFileName);
+            Path validatedRecording = resolveRecording(metadata);
             if (!validatedRecording.equals(recording)) {
                 throw new IOException("Selected recording changed during frame extraction");
             }
-            Path target = realFramesDirectory.resolve(String.format(Locale.ROOT, "frame-%04d.png", index));
+            Path target = framesDirectory.resolve(String.format(Locale.ROOT, "frame-%04d.png", index));
             extractFrame(validatedRecording, timestamp, target);
             extractedFrames.add(target);
         }
         return List.copyOf(extractedFrames);
     }
 
-    private void validateRequest(String jobId, String recordingFileName, List<Double> timestampsSeconds) {
+    private void validateRequest(String jobId, List<Double> timestampsSeconds) {
         if (jobId == null || !jobId.matches("[A-Za-z0-9][A-Za-z0-9._-]*")) {
             throw new IllegalArgumentException("A valid jobId is required");
-        }
-        if (recordingFileName == null || recordingFileName.isBlank()
-                || ".".equals(recordingFileName) || "..".equals(recordingFileName)
-                || recordingFileName.contains("/") || recordingFileName.contains("\\")
-                || recordingFileName.indexOf('\0') >= 0) {
-            throw new IllegalArgumentException("A recording filename is required");
         }
         if (timestampsSeconds == null || timestampsSeconds.isEmpty()) {
             throw new IllegalArgumentException("At least one frame timestamp is required");
@@ -91,7 +86,28 @@ public class FrameExtractionFacadeImpl implements FrameExtractionFacade {
         }
     }
 
-    private Path resolveRecording(String fileName) throws IOException {
+    private VideoJobMetadata readJobMetadata(Path jobDirectory) throws IOException {
+        Path metadataFile = jobDirectory.resolve("metadata.json");
+        if (!Files.isRegularFile(metadataFile, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Video job metadata was not found");
+        }
+        VideoJobMetadata metadata = objectMapper.readValue(metadataFile.toFile(), VideoJobMetadata.class);
+        if (metadata == null || metadata.recording() == null) {
+            throw new IOException("Video job does not have an associated recording");
+        }
+        return metadata;
+    }
+
+    private Path resolveRecording(VideoJobMetadata metadata) throws IOException {
+        RecordingInfo associatedRecording = metadata.recording();
+        String fileName = associatedRecording.getFileName();
+        if (fileName == null || fileName.isBlank()
+                || ".".equals(fileName) || "..".equals(fileName)
+                || fileName.contains("/") || fileName.contains("\\")
+                || fileName.indexOf('\0') >= 0) {
+            throw new IOException("Job metadata does not contain a valid recording filename");
+        }
+
         RecordingInfo recording = recordingDiscoveryFacade.discoverRecordings().stream()
                 .filter(item -> fileName.equals(item.getFileName()))
                 .findFirst()
@@ -103,7 +119,32 @@ public class FrameExtractionFacadeImpl implements FrameExtractionFacade {
                 || !Files.isRegularFile(realRecording, LinkOption.NOFOLLOW_LINKS)) {
             throw new IOException("Recording must be a regular file inside the configured recordings directory");
         }
+        if (associatedRecording.getFilePath() == null) {
+            throw new IOException("Job metadata does not contain a recording path");
+        }
+        Path associatedPath = Path.of(associatedRecording.getFilePath()).toAbsolutePath().normalize();
+        if (!realRecording.equals(associatedPath)
+                || recording.getFileSize() != associatedRecording.getFileSize()
+                || recording.getLastModified() != associatedRecording.getLastModified()) {
+            throw new IOException("The job's associated recording has changed since selection");
+        }
         return realRecording;
+    }
+
+    private Path createJobDirectory(Path parent, String directoryName) throws IOException {
+        Path directory = parent.resolve(directoryName);
+        if (Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) {
+            if (Files.isSymbolicLink(directory) || !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("Job working path must be a directory inside the job directory");
+            }
+        } else {
+            Files.createDirectory(directory);
+        }
+        Path realDirectory = directory.toRealPath();
+        if (!realDirectory.startsWith(parent)) {
+            throw new IOException("Job working path must remain inside the job directory");
+        }
+        return realDirectory;
     }
 
     private Path resolveJobDirectory(String jobId) throws IOException {

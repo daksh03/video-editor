@@ -5,6 +5,5 @@ import java.nio.file.Path;
 import java.util.List;
 
 public interface FrameExtractionFacade {
-    List<Path> extractFrames(String jobId, String recordingFileName, List<Double> timestampsSeconds)
-            throws IOException;
+    List<Path> extractFrames(String jobId, List<Double> timestampsSeconds) throws IOException;
 }
