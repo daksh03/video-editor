@@ -29,8 +29,6 @@ import java.util.regex.Pattern;
 @Service
 @Slf4j
 public class ScreenSamplingFacadeImpl implements ScreenSamplingFacade {
-    private static final double SAMPLE_INTERVAL_SECONDS = 10.0;
-    private static final int MAX_FRAME_WIDTH = 480;
     private static final String SAMPLE_FILE_PREFIX = "sample-";
     private static final Pattern SAMPLE_FILE_PATTERN = Pattern.compile("sample-(\\d+)\\.jpg");
 
@@ -40,6 +38,8 @@ public class ScreenSamplingFacadeImpl implements ScreenSamplingFacade {
     private final Path jobsDirectory;
     private final String ffmpegPath;
     private final long ffmpegTimeoutMs;
+    private final double sampleIntervalSeconds;
+    private final int maxFrameWidth;
 
     public ScreenSamplingFacadeImpl(
             ObjectMapper objectMapper,
@@ -47,9 +47,17 @@ public class ScreenSamplingFacadeImpl implements ScreenSamplingFacade {
             @Value("${video.recording.path:recordings}") String recordingPath,
             @Value("${video.jobs.directory:jobs}") String jobsPath,
             @Value("${video.ffmpeg.path:ffmpeg}") String ffmpegPath,
-            @Value("${video.ffmpeg.timeout-ms:120000}") long ffmpegTimeoutMs) {
+            @Value("${video.ffmpeg.timeout-ms:120000}") long ffmpegTimeoutMs,
+            @Value("${video.screen-sampling.interval-seconds:10}") double sampleIntervalSeconds,
+            @Value("${video.screen-sampling.max-frame-width:480}") int maxFrameWidth) {
         if (ffmpegTimeoutMs <= 0) {
             throw new IllegalArgumentException("ffmpeg timeout must be greater than zero");
+        }
+        if (!Double.isFinite(sampleIntervalSeconds) || sampleIntervalSeconds <= 0) {
+            throw new IllegalArgumentException("screen sampling interval must be finite and greater than zero");
+        }
+        if (maxFrameWidth <= 0) {
+            throw new IllegalArgumentException("maximum screen sample width must be greater than zero");
         }
         this.objectMapper = objectMapper;
         this.recordingDiscoveryFacade = recordingDiscoveryFacade;
@@ -57,6 +65,8 @@ public class ScreenSamplingFacadeImpl implements ScreenSamplingFacade {
         this.jobsDirectory = Path.of(jobsPath).toAbsolutePath().normalize();
         this.ffmpegPath = ffmpegPath;
         this.ffmpegTimeoutMs = ffmpegTimeoutMs;
+        this.sampleIntervalSeconds = sampleIntervalSeconds;
+        this.maxFrameWidth = maxFrameWidth;
     }
 
     @Override
@@ -75,7 +85,7 @@ public class ScreenSamplingFacadeImpl implements ScreenSamplingFacade {
         try {
             runFfmpeg(recording, stagingDirectory);
             List<Path> samples = listSampleFiles(stagingDirectory);
-            int expectedCount = (int) Math.ceil(durationSeconds / SAMPLE_INTERVAL_SECONDS);
+            int expectedCount = (int) Math.ceil(durationSeconds / sampleIntervalSeconds);
             if (samples.size() != expectedCount || samples.isEmpty()) {
                 throw new IOException("ffmpeg produced an unexpected number of screen samples");
             }
@@ -87,14 +97,14 @@ public class ScreenSamplingFacadeImpl implements ScreenSamplingFacade {
                     throw new IOException("ffmpeg produced a non-sequential screen sample sequence");
                 }
                 String fileName = source.getFileName().toString();
-                double timestampSeconds = index * SAMPLE_INTERVAL_SECONDS;
+                double timestampSeconds = index * sampleIntervalSeconds;
                 frames.add(new ScreenSamplingResult.FrameSample(fileName, timestampSeconds));
             }
 
             ScreenSamplingResult result = new ScreenSamplingResult(
                     "working/screen-samples",
-                    SAMPLE_INTERVAL_SECONDS,
-                    MAX_FRAME_WIDTH,
+                    sampleIntervalSeconds,
+                    maxFrameWidth,
                     List.copyOf(frames));
             Path stagedManifest = stagingDirectory.resolve("manifest.json");
             objectMapper.writerWithDefaultPrettyPrinter().writeValue(stagedManifest.toFile(), result);
@@ -121,8 +131,8 @@ public class ScreenSamplingFacadeImpl implements ScreenSamplingFacade {
                 "-loglevel", "error",
                 "-y",
                 "-i", recording.toString(),
-                "-vf", "fps=1/" + (int) SAMPLE_INTERVAL_SECONDS + ":round=up"
-                        + ",scale=w='min(" + MAX_FRAME_WIDTH + ",iw)':h=-2",
+                "-vf", "fps=" + (1.0 / sampleIntervalSeconds) + ":round=up"
+                        + ",scale=w='min(" + maxFrameWidth + ",iw)':h=-2",
                 "-an",
                 "-sn",
                 "-dn",
@@ -239,7 +249,7 @@ public class ScreenSamplingFacadeImpl implements ScreenSamplingFacade {
         }
         double duration = metadata.videoMetadata().getDurationSeconds();
         if (!Double.isFinite(duration) || duration <= 0
-                || duration / SAMPLE_INTERVAL_SECONDS > Integer.MAX_VALUE) {
+                || duration / sampleIntervalSeconds > Integer.MAX_VALUE) {
             throw new IOException("Stored video duration is invalid for sampling");
         }
         return duration;
