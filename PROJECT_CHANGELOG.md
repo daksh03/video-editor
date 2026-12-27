@@ -10,3 +10,4 @@
 - Added `POST /api/video-jobs/{jobId}/frames` to validate job IDs, extract requested timestamps, and return generated frame filenames.
 - Added `POST /api/video-jobs/{jobId}/screen-samples` to sample the associated recording at the configured interval and maximum width, save a timestamp manifest, and return the sampling result.
 - Made the screen sampling interval and maximum frame width configurable through `video.screen-sampling.interval-seconds` and `video.screen-sampling.max-frame-width`.
+- Added Ollama vision classification and `POST /api/video-jobs/{jobId}/screen-detection`; sampled manifest frames are classified in configured batches and results are saved to `working/screen-detection.json`.
