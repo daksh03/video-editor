@@ -8,3 +8,4 @@ target/
 *.cmd
 recordings/
 jobs/
+resources/templates
