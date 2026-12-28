@@ -4,11 +4,18 @@ public record ScreenFrameClassification(
         String fileName,
         double timestampSeconds,
         Classification classification,
-        String reason) {
+        String reason,
+        Double confidence,
+        DetectionSource detectionSource) {
 
     public enum Classification {
         CHESS_GAME,
         OTHER_SCREEN,
         UNCERTAIN
+    }
+
+    public enum DetectionSource {
+        OPENCV,
+        OLLAMA
     }
 }

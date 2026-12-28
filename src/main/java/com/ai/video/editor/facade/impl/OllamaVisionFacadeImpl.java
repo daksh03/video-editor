@@ -113,7 +113,12 @@ public class OllamaVisionFacadeImpl implements OllamaVisionFacade {
             }
             ScreenFrameImage frame = frames.get(index);
             orderedResults[index] = new ScreenFrameClassification(
-                    frame.fileName(), frame.timestampSeconds(), classification, reason);
+                    frame.fileName(),
+                    frame.timestampSeconds(),
+                    classification,
+                    reason,
+                    null,
+                    ScreenFrameClassification.DetectionSource.OLLAMA);
         }
 
         List<ScreenFrameClassification> parsedResults = new ArrayList<>(orderedResults.length);

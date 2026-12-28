@@ -6,6 +6,7 @@ import com.ai.video.editor.dto.ScreenFrameImage;
 import com.ai.video.editor.dto.ScreenSamplingResult;
 import com.ai.video.editor.facade.OllamaVisionFacade;
 import com.ai.video.editor.facade.ScreenDetectionFacade;
+import com.ai.video.editor.service.OpenCvScreenClassifier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -17,22 +18,22 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
-import java.util.Set;
+import java.util.Objects;
 
 @Service
 @Slf4j
 public class ScreenDetectionFacadeImpl implements ScreenDetectionFacade {
-    private static final Set<String> ALLOWED_SAMPLE_NAMES =
-            Set.of("sample-%05d.jpg", "sample-%d.jpg");
-
     private final ObjectMapper objectMapper;
+    private final OpenCvScreenClassifier openCvScreenClassifier;
     private final OllamaVisionFacade ollamaVisionFacade;
     private final Path jobsDirectory;
     private final int batchSize;
 
     public ScreenDetectionFacadeImpl(
             ObjectMapper objectMapper,
+            OpenCvScreenClassifier openCvScreenClassifier,
             OllamaVisionFacade ollamaVisionFacade,
             @Value("${video.jobs.directory:jobs}") String jobsPath,
             @Value("${video.ollama.batch-size:5}") int batchSize) {
@@ -40,6 +41,7 @@ public class ScreenDetectionFacadeImpl implements ScreenDetectionFacade {
             throw new IllegalArgumentException("Ollama batch size must be greater than zero");
         }
         this.objectMapper = objectMapper;
+        this.openCvScreenClassifier = openCvScreenClassifier;
         this.ollamaVisionFacade = ollamaVisionFacade;
         this.jobsDirectory = Path.of(jobsPath).toAbsolutePath().normalize();
         this.batchSize = batchSize;
@@ -57,30 +59,46 @@ public class ScreenDetectionFacadeImpl implements ScreenDetectionFacade {
         }
 
         List<ScreenFrameClassification> classifications = new ArrayList<>(manifest.size());
-        for (int from = 0; from < manifest.size(); from += batchSize) {
-            int to = Math.min(from + batchSize, manifest.size());
-            List<ScreenFrameImage> batch = new ArrayList<>(to - from);
-            for (ScreenSamplingResult.FrameSample frame : manifest.subList(from, to)) {
-                Path image = resolveSample(samplesDirectory, frame);
-                batch.add(new ScreenFrameImage(
-                        frame.fileName(), frame.timestampSeconds(), Files.readAllBytes(image)));
+        List<ScreenFrameImage> uncertainFrames = new ArrayList<>();
+        for (ScreenSamplingResult.FrameSample frame : manifest) {
+            Path image = resolveSample(samplesDirectory, frame);
+            ScreenFrameImage frameImage = new ScreenFrameImage(
+                    frame.fileName(), frame.timestampSeconds(), Files.readAllBytes(image));
+            ScreenFrameClassification openCvResult = openCvScreenClassifier.classify(frameImage);
+            if (openCvResult.classification() == ScreenFrameClassification.Classification.UNCERTAIN) {
+                uncertainFrames.add(frameImage);
+            } else {
+                classifications.add(openCvResult);
             }
+        }
+
+        for (int from = 0; from < uncertainFrames.size(); from += batchSize) {
+            int to = Math.min(from + batchSize, uncertainFrames.size());
+            List<ScreenFrameImage> batch = uncertainFrames.subList(from, to);
             List<ScreenFrameClassification> batchResults = ollamaVisionFacade.classifyFrames(batch);
             if (batchResults == null || batchResults.size() != batch.size()) {
                 throw new IOException("Ollama returned an incomplete classification batch");
             }
             classifications.addAll(batchResults);
         }
+        classifications.sort(Comparator.comparingDouble(ScreenFrameClassification::timestampSeconds)
+                .thenComparing(ScreenFrameClassification::fileName));
 
         long chessGameCount = count(classifications, ScreenFrameClassification.Classification.CHESS_GAME);
         long otherScreenCount = count(classifications, ScreenFrameClassification.Classification.OTHER_SCREEN);
         long uncertainCount = count(classifications, ScreenFrameClassification.Classification.UNCERTAIN);
+        long openCvCount = countBySource(
+                classifications, ScreenFrameClassification.DetectionSource.OPENCV);
+        long ollamaCount = countBySource(
+                classifications, ScreenFrameClassification.DetectionSource.OLLAMA);
         ScreenDetectionResult result = new ScreenDetectionResult(
                 jobId,
                 classifications.size(),
                 Math.toIntExact(chessGameCount),
                 Math.toIntExact(otherScreenCount),
                 Math.toIntExact(uncertainCount),
+                Math.toIntExact(openCvCount),
+                Math.toIntExact(ollamaCount),
                 List.copyOf(classifications));
 
         Path resultsFile = workingDirectory.resolve("screen-detection.json");
@@ -97,8 +115,10 @@ public class ScreenDetectionFacadeImpl implements ScreenDetectionFacade {
             Files.deleteIfExists(temporaryFile);
         }
 
-        log.info("Classified {} sampled frames for video job {}: {} chess, {} other, {} uncertain",
-                classifications.size(), jobId, chessGameCount, otherScreenCount, uncertainCount);
+        log.info("Classified {} sampled frames for video job {}: {} by OpenCV, {} by Ollama; "
+                        + "{} chess, {} other, {} uncertain",
+                classifications.size(), jobId, openCvCount, ollamaCount,
+                chessGameCount, otherScreenCount, uncertainCount);
         return result;
     }
 
@@ -106,6 +126,14 @@ public class ScreenDetectionFacadeImpl implements ScreenDetectionFacade {
             List<ScreenFrameClassification> classifications,
             ScreenFrameClassification.Classification classification) {
         return classifications.stream().filter(frame -> frame.classification() == classification).count();
+    }
+
+    private long countBySource(
+            List<ScreenFrameClassification> classifications,
+            ScreenFrameClassification.DetectionSource source) {
+        return classifications.stream()
+                .filter(frame -> Objects.equals(frame.detectionSource(), source))
+                .count();
     }
 
     private void validateJobId(String jobId) {

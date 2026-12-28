@@ -8,5 +8,7 @@ public record ScreenDetectionResult(
         int chessGameCount,
         int otherScreenCount,
         int uncertainCount,
+        int openCvClassificationCount,
+        int ollamaClassificationCount,
         List<ScreenFrameClassification> frames) {
 }
