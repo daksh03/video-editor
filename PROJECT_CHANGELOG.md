@@ -85,3 +85,8 @@
 - Added a local FFmpeg final renderer that preserves the cleaned video's audio, fits the source frame over a blurred 9:16 background (without cropping the chessboard), burns intro/commentary/outro captions from one `working/commentary.ass` file, and writes `output/final-short.mp4`.
 - Added `working/move-timestamps.json` using PGN SAN/ply data and made commentary cues follow their corresponding PGN plies. This repository has no chess move timestamp detector and the Chess Agent response contains no move times, so the current timeline is an explicitly labeled linear estimate (`LINEAR_PGN_PLY_ESTIMATE`), not exact observed move timing.
 - Added `video.rendering.ffmpeg-timeout-ms` (default 900000 ms). The original OBS recording remains read-only.
+
+## 2026-12-29 — Bound Final Shorts to YouTube Duration
+- Final rendering now uses a configurable maximum duration capped at YouTube Shorts' 180-second limit, taking the closing portion of longer cleaned games so the finish remains visible.
+- PGN ply estimates and their commentary cues are translated to the selected final clip timeline; the intro/outro are limited to five seconds each.
+- Added a per-job pipeline lock and recovery from stale `PROCESSING` status after an interrupted render.

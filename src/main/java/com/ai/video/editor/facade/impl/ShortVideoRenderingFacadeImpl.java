@@ -41,19 +41,26 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
     private final Path jobsDirectory;
     private final String ffmpegPath;
     private final long ffmpegTimeoutMs;
+    private final double maximumDurationSeconds;
 
     public ShortVideoRenderingFacadeImpl(
             ObjectMapper objectMapper,
             @Value("${video.jobs.directory:jobs}") String jobsPath,
             @Value("${video.ffmpeg.path:ffmpeg}") String ffmpegPath,
-            @Value("${video.rendering.ffmpeg-timeout-ms:900000}") long ffmpegTimeoutMs) {
+            @Value("${video.rendering.ffmpeg-timeout-ms:900000}") long ffmpegTimeoutMs,
+            @Value("${video.rendering.maximum-duration-seconds:180}") double maximumDurationSeconds) {
         if (ffmpegTimeoutMs <= 0) {
             throw new IllegalArgumentException("Video-rendering ffmpeg timeout must be greater than zero");
+        }
+        if (!Double.isFinite(maximumDurationSeconds)
+                || maximumDurationSeconds <= 0 || maximumDurationSeconds > 180) {
+            throw new IllegalArgumentException("YouTube Short maximum duration must be in (0, 180] seconds");
         }
         this.objectMapper = objectMapper;
         this.jobsDirectory = Path.of(jobsPath).toAbsolutePath().normalize();
         this.ffmpegPath = ffmpegPath;
         this.ffmpegTimeoutMs = ffmpegTimeoutMs;
+        this.maximumDurationSeconds = maximumDurationSeconds;
     }
 
     @Override
@@ -85,15 +92,18 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
         List<PgnMove> moves = parsePgnMoves(analysis.getPgn());
 
         CommentaryData commentary = chessResponse.getCommentary();
-        double durationSeconds = trimmingResult.durationSeconds();
-        List<MoveTimestamp> moveTimestamps = synchronizeMoves(moves, commentary, durationSeconds);
+        double cleanedDurationSeconds = trimmingResult.durationSeconds();
+        double clipStartSeconds = Math.max(0, cleanedDurationSeconds - maximumDurationSeconds);
+        double outputDurationSeconds = cleanedDurationSeconds - clipStartSeconds;
+        List<MoveTimestamp> moveTimestamps = synchronizeMoves(
+                moves, commentary, cleanedDurationSeconds, clipStartSeconds, outputDurationSeconds);
         int commentaryCueCount = writeSubtitles(
-                workingDirectory, commentary, moveTimestamps, durationSeconds);
+                workingDirectory, commentary, moveTimestamps, outputDurationSeconds);
         writeMoveTimestamps(workingDirectory, moveTimestamps);
 
         Path outputVideo = outputDirectory.resolve(OUTPUT_FILE_NAME);
         validateOutputTarget(outputVideo, outputDirectory);
-        render(cleanedVideo, workingDirectory, outputVideo);
+        render(cleanedVideo, workingDirectory, outputVideo, clipStartSeconds, outputDurationSeconds);
 
         log.info("Rendered final vertical Short for job {} with {} PGN plies and {} commentary cues",
                 jobId, moveTimestamps.size(), commentaryCueCount);
@@ -101,7 +111,7 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
                 jobId,
                 "COMPLETED",
                 OUTPUT_FILE_NAME,
-                durationSeconds,
+                outputDurationSeconds,
                 moveTimestamps.size(),
                 commentaryCueCount,
                 TIMESTAMP_SOURCE);
@@ -182,22 +192,32 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
     }
 
     private List<MoveTimestamp> synchronizeMoves(
-            List<PgnMove> moves, CommentaryData commentary, double durationSeconds) throws IOException {
-        if (!Double.isFinite(durationSeconds) || durationSeconds <= 0) {
+            List<PgnMove> moves,
+            CommentaryData commentary,
+            double cleanedDurationSeconds,
+            double clipStartSeconds,
+            double outputDurationSeconds) throws IOException {
+        if (!Double.isFinite(cleanedDurationSeconds) || cleanedDurationSeconds <= 0
+                || !Double.isFinite(outputDurationSeconds) || outputDurationSeconds <= 0) {
             throw new IOException("Cleaned gameplay video has an invalid duration");
         }
         boolean hasIntro = commentary != null && isPresent(commentary.getIntro());
         boolean hasOutro = commentary != null && isPresent(commentary.getOutro());
-        double introDuration = hasIntro ? durationSeconds * 0.12 : 0;
-        double outroDuration = hasOutro ? durationSeconds * 0.12 : 0;
+        double introDuration = hasIntro ? Math.min(5, outputDurationSeconds * 0.12) : 0;
+        double outroDuration = hasOutro ? Math.min(5, outputDurationSeconds * 0.12) : 0;
         double contentStart = introDuration;
-        double contentDuration = Math.max(0, durationSeconds - introDuration - outroDuration);
+        double contentDuration = Math.max(0, outputDurationSeconds - introDuration - outroDuration);
 
         List<MoveTimestamp> timestamps = new ArrayList<>(moves.size());
         for (int index = 0; index < moves.size(); index++) {
             PgnMove move = moves.get(index);
-            double timestamp = contentStart
-                    + contentDuration * ((index + 1.0) / (moves.size() + 1.0));
+            double cleanedTimestamp = cleanedDurationSeconds
+                    * ((index + 1.0) / (moves.size() + 1.0));
+            if (cleanedTimestamp < clipStartSeconds || cleanedTimestamp >= cleanedDurationSeconds) {
+                continue;
+            }
+            double clipProgress = (cleanedTimestamp - clipStartSeconds) / outputDurationSeconds;
+            double timestamp = contentStart + contentDuration * clipProgress;
             timestamps.add(new MoveTimestamp(move.ply(), move.san(), timestamp, TIMESTAMP_SOURCE));
         }
 
@@ -221,9 +241,9 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
             List<MoveTimestamp> moveTimestamps,
             double durationSeconds) throws IOException {
         double introDuration = commentary != null && isPresent(commentary.getIntro())
-                ? durationSeconds * 0.12 : 0;
+                    ? Math.min(5, durationSeconds * 0.12) : 0;
         double outroDuration = commentary != null && isPresent(commentary.getOutro())
-                ? durationSeconds * 0.12 : 0;
+                    ? Math.min(5, durationSeconds * 0.12) : 0;
         double outroStart = durationSeconds - outroDuration;
         Map<Integer, MoveTimestamp> movesByPly = new LinkedHashMap<>();
         moveTimestamps.forEach(move -> movesByPly.put(move.ply(), move));
@@ -254,6 +274,9 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
                 : commentary.getCommentary();
         Map<Integer, List<String>> textByPly = new LinkedHashMap<>();
         for (CommentaryItem item : items) {
+            if (!movesByPly.containsKey(item.ply())) {
+                continue;
+            }
             textByPly.computeIfAbsent(item.ply(), ignored -> new ArrayList<>()).add(item.text());
         }
         List<Integer> plies = textByPly.keySet().stream()
@@ -345,7 +368,12 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
                 hours, minutes, remainingSeconds, fractional);
     }
 
-    private void render(Path cleanedVideo, Path workingDirectory, Path outputVideo) throws IOException {
+    private void render(
+            Path cleanedVideo,
+            Path workingDirectory,
+            Path outputVideo,
+            double clipStartSeconds,
+            double outputDurationSeconds) throws IOException {
         Path outputDirectory = outputVideo.getParent();
         Path temporaryVideo = Files.createTempFile(outputDirectory, ".final-short-", ".mp4");
         Path processLog = outputDirectory.resolve("final-short-ffmpeg.log");
@@ -368,7 +396,9 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
                 "-hide_banner",
                 "-loglevel", "error",
                 "-y",
+                "-ss", Double.toString(clipStartSeconds),
                 "-i", cleanedVideo.toString(),
+                "-t", Double.toString(outputDurationSeconds),
                 "-filter_complex", filter,
                 "-map", "[vout]",
                 "-map", "0:a?",

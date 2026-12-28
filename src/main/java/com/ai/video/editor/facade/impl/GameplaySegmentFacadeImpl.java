@@ -63,8 +63,8 @@ public class GameplaySegmentFacadeImpl implements GameplaySegmentFacade {
 
         saveResult(workingDirectory, result);
         log.info("Detected {} gameplay segments for job {} from {} gameplay classifications; "
-                        + "ignored {} gameplay classifications",
-                segments.size(), jobId, gameplayTimestamps.size(), 0);
+                        + "all CHESS_GAME intervals were retained",
+                segments.size(), jobId, gameplayTimestamps.size());
         return result;
     }
 

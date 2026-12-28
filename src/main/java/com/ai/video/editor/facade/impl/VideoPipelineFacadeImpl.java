@@ -20,6 +20,8 @@ import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -59,8 +61,25 @@ public class VideoPipelineFacadeImpl implements VideoPipelineFacade {
     public synchronized ShortVideoRenderResult processJob(String jobId) throws IOException {
         validateJobId(jobId);
         Path jobDirectory = resolveJobDirectory(jobId);
+        Path lockPath = jobDirectory.resolve(".pipeline.lock");
+        if (Files.isSymbolicLink(lockPath)) {
+            throw new IOException("Video pipeline lock path must be a regular job file");
+        }
+        try (FileChannel lockChannel = FileChannel.open(
+                     lockPath, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
+             FileLock pipelineLock = lockChannel.lock()) {
+            if (!pipelineLock.isValid()) {
+                throw new IOException("Could not acquire the video pipeline job lock");
+            }
+            return processLocked(jobId, jobDirectory);
+        }
+    }
+
+    private ShortVideoRenderResult processLocked(String jobId, Path jobDirectory) throws IOException {
         VideoJobStatus currentStatus = readStatus(jobDirectory);
-        if (currentStatus != VideoJobStatus.RECORDING_SELECTED && currentStatus != VideoJobStatus.FAILED) {
+        if (currentStatus != VideoJobStatus.RECORDING_SELECTED
+                && currentStatus != VideoJobStatus.FAILED
+                && currentStatus != VideoJobStatus.PROCESSING) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT, "Select a recording before starting video processing");
         }
@@ -93,9 +112,11 @@ public class VideoPipelineFacadeImpl implements VideoPipelineFacade {
     }
 
     private void ensureScreenResults(Path jobDirectory, String jobId) throws IOException {
-        Path workingDirectory = jobDirectory.resolve("working");
-        Path detectionsFile = workingDirectory.resolve("screen-detection.json");
-        if (Files.exists(detectionsFile, LinkOption.NOFOLLOW_LINKS)) {
+        Path workingDirectory = resolveOptionalWorkingDirectory(jobDirectory);
+        Path detectionsFile = workingDirectory == null
+                ? null
+                : workingDirectory.resolve("screen-detection.json");
+        if (detectionsFile != null && Files.exists(detectionsFile, LinkOption.NOFOLLOW_LINKS)) {
             if (!Files.isRegularFile(detectionsFile, LinkOption.NOFOLLOW_LINKS)
                     || Files.isSymbolicLink(detectionsFile)) {
                 throw new IOException("Saved screen-detection results are not a regular job file");
@@ -110,8 +131,18 @@ public class VideoPipelineFacadeImpl implements VideoPipelineFacade {
             return;
         }
 
-        Path manifestFile = workingDirectory.resolve("screen-samples").resolve("manifest.json");
-        if (Files.exists(manifestFile, LinkOption.NOFOLLOW_LINKS)) {
+        Path samplesDirectory = workingDirectory == null
+                ? null
+                : workingDirectory.resolve("screen-samples");
+        if (samplesDirectory != null && Files.exists(samplesDirectory, LinkOption.NOFOLLOW_LINKS)) {
+            if (!Files.isDirectory(samplesDirectory, LinkOption.NOFOLLOW_LINKS)
+                    || Files.isSymbolicLink(samplesDirectory)
+                    || !samplesDirectory.toRealPath().startsWith(workingDirectory)) {
+                throw new IOException("Saved screen-sampling directory is outside the job working directory");
+            }
+        }
+        Path manifestFile = samplesDirectory == null ? null : samplesDirectory.resolve("manifest.json");
+        if (manifestFile != null && Files.exists(manifestFile, LinkOption.NOFOLLOW_LINKS)) {
             if (!Files.isRegularFile(manifestFile, LinkOption.NOFOLLOW_LINKS)
                     || Files.isSymbolicLink(manifestFile)) {
                 throw new IOException("Saved screen-sampling manifest is not a regular job file");
@@ -123,13 +154,15 @@ public class VideoPipelineFacadeImpl implements VideoPipelineFacade {
             }
             for (ScreenSamplingResult.FrameSample frame : saved.frames()) {
                 if (frame == null || frame.fileName() == null || frame.fileName().isBlank()
+                        || !Path.of(frame.fileName()).getFileName().toString().equals(frame.fileName())
+                        || frame.fileName().contains("\\")
                         || !Double.isFinite(frame.timestampSeconds()) || frame.timestampSeconds() < 0) {
                     throw new IOException("Saved screen-sampling manifest contains an invalid frame");
                 }
-                Path sample = manifestFile.getParent().resolve(frame.fileName());
+                Path sample = samplesDirectory.resolve(frame.fileName());
                 if (!Files.isRegularFile(sample, LinkOption.NOFOLLOW_LINKS)
                         || Files.isSymbolicLink(sample)
-                        || !sample.toRealPath().startsWith(manifestFile.getParent().toRealPath())) {
+                        || !sample.toRealPath().startsWith(samplesDirectory.toRealPath())) {
                     throw new IOException("A saved screen-sampling image is missing or outside the job directory");
                 }
             }
@@ -145,6 +178,22 @@ public class VideoPipelineFacadeImpl implements VideoPipelineFacade {
         if (detections.frames() == null || detections.frames().isEmpty()) {
             throw new IOException("Screen detection did not produce any classifications");
         }
+    }
+
+    private Path resolveOptionalWorkingDirectory(Path jobDirectory) throws IOException {
+        Path workingDirectory = jobDirectory.resolve("working");
+        if (!Files.exists(workingDirectory, LinkOption.NOFOLLOW_LINKS)) {
+            return null;
+        }
+        if (!Files.isDirectory(workingDirectory, LinkOption.NOFOLLOW_LINKS)
+                || Files.isSymbolicLink(workingDirectory)) {
+            throw new IOException("Video job working path must be a directory inside the job");
+        }
+        Path realWorkingDirectory = workingDirectory.toRealPath();
+        if (!realWorkingDirectory.startsWith(jobDirectory)) {
+            throw new IOException("Video job working directory is outside the job directory");
+        }
+        return realWorkingDirectory;
     }
 
     private VideoJobStatus readStatus(Path jobDirectory) throws IOException {
