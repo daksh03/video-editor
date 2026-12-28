@@ -63,3 +63,8 @@
 - Kept the initial 10-second screen-sampling stage unchanged and added configurable targeted re-sampling around uncertain frames and `CHESS_GAME`/`OTHER_SCREEN` transitions.
 - Classify refined frames through the existing OpenCV-first, Ollama-only-for-uncertain flow, merge them by timestamp into `working/screen-detection.json`, and log additional frame counts and classifications.
 - Gameplay segment detection now terminates confirmed gameplay runs at uncertain classifications; cleaned-video trimming excludes both uncertain and `OTHER_SCREEN` intervals using the refined timeline.
+
+## 2026-12-28 — Fix OpenCV Screen Classifier False Positives & Segment Splitting
+- **`OpenCvScreenClassifier.java`**: Added multi-factor visual validation against the reference board image (`template.jpg`) using normalized grayscale template matching (`TM_CCOEFF_NORMED`) and HSV color histogram correlation (`HISTCMP_CORREL`). An 8x8 checkerboard pattern alone can no longer classify a frame as `CHESS_GAME`; unverified matches fall back to `UNCERTAIN` for Ollama review.
+- **`ScreenDetectionFacadeImpl.java`**: Extended `findRefinementTimestamps()` to periodically probe inside long continuous `CHESS_GAME` stretches (in addition to boundaries and `UNCERTAIN` frames) so extended false-positive regions can be discovered.
+- **`GameplaySegmentFacadeImpl.java`**: Updated `buildSegments()` so both `OTHER_SCREEN` and `UNCERTAIN` frames close and split active gameplay segments.

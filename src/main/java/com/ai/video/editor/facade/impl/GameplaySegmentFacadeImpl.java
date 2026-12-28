@@ -102,15 +102,12 @@ public class GameplaySegmentFacadeImpl implements GameplaySegmentFacade {
         int gameplayFrames = 0;
         for (ScreenFrameClassification frame : timeline) {
             double timestamp = frame.timestampSeconds();
-            if (frame.classification() == ScreenFrameClassification.Classification.UNCERTAIN) {
+            if (frame.classification() != ScreenFrameClassification.Classification.CHESS_GAME) {
                 if (start != null) {
                     addIfMeaningful(segments, start, last, gameplayFrames, timestamp);
                     start = null;
                     gameplayFrames = 0;
                 }
-                continue;
-            }
-            if (frame.classification() != ScreenFrameClassification.Classification.CHESS_GAME) {
                 continue;
             }
             if (start == null) {

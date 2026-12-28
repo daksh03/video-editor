@@ -190,6 +190,7 @@ public class ScreenDetectionFacadeImpl implements ScreenDetectionFacade {
             originalTimestampMicros.add(Math.round(frame.timestampSeconds() * 1_000_000));
         }
 
+        // 1. Refine around UNCERTAIN frames
         for (ScreenFrameClassification frame : timeline) {
             if (frame.classification() == ScreenFrameClassification.Classification.UNCERTAIN) {
                 double radius = initialIntervalSeconds / 2;
@@ -201,6 +202,7 @@ public class ScreenDetectionFacadeImpl implements ScreenDetectionFacade {
             }
         }
 
+        // 2. Refine around direct transitions between CHESS_GAME and OTHER_SCREEN
         for (int index = 1; index < timeline.size(); index++) {
             ScreenFrameClassification previous = timeline.get(index - 1);
             ScreenFrameClassification current = timeline.get(index);
@@ -212,6 +214,32 @@ public class ScreenDetectionFacadeImpl implements ScreenDetectionFacade {
                         recordingDuration);
             }
         }
+
+        // 3. Probe inside long continuous CHESS_GAME regions to catch false-positive stretches
+        double probeIntervalSeconds = Math.max(initialIntervalSeconds * 3.0, 30.0);
+        int runStartIndex = -1;
+        for (int index = 0; index <= timeline.size(); index++) {
+            boolean isChess = index < timeline.size()
+                    && timeline.get(index).classification() == ScreenFrameClassification.Classification.CHESS_GAME;
+            if (isChess && runStartIndex == -1) {
+                runStartIndex = index;
+            } else if (!isChess && runStartIndex != -1) {
+                double runStart = timeline.get(runStartIndex).timestampSeconds();
+                double runEnd = timeline.get(index - 1).timestampSeconds();
+                if (runEnd - runStart >= probeIntervalSeconds) {
+                    for (double t = runStart + probeIntervalSeconds / 2.0;
+                         t < runEnd;
+                         t += probeIntervalSeconds) {
+                        double snapped = Math.round(t / refinementIntervalSeconds) * refinementIntervalSeconds;
+                        if (snapped > runStart && snapped < runEnd && snapped < recordingDuration) {
+                            timestamps.add(snapped);
+                        }
+                    }
+                }
+                runStartIndex = -1;
+            }
+        }
+
         timestamps.removeIf(timestamp ->
                 originalTimestampMicros.contains(Math.round(timestamp * 1_000_000)));
         return List.copyOf(timestamps);
