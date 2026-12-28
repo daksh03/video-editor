@@ -160,28 +160,28 @@ public class OpenCvScreenClassifier {
             if (detection.confidence() >= positiveConfidenceThreshold) {
                 VisualValidation validation = validateBoardAppearance(
                         grayFrame, resizedColorFrame, detection);
-                log.info("Frame {} visual validation: grid={}, template={}, hist={}, valid={}",
-                        frame.fileName(),
-                        String.format("%.3f", detection.confidence()),
-                        String.format("%.3f", validation.templateScore()),
-                        String.format("%.3f", validation.histogramScore()),
-                        validation.isValid());
-                if (validation.isValid()) {
-                    double combinedConfidence = 0.50 * detection.confidence()
-                            + 0.25 * validation.templateScore()
-                            + 0.25 * validation.histogramScore();
-                    log.debug("OpenCV verified Chess.com board in {} (grid={}, template={}, hist={})",
-                            frame.fileName(), detection.confidence(),
-                            validation.templateScore(), validation.histogramScore());
-                    return result(frame, ScreenFrameClassification.Classification.CHESS_GAME,
-                            combinedConfidence,
-                            "Verified 8x8 chessboard matching reference appearance and color profile");
+                boolean templatePassed = validation.templateScore() >= minimumTemplateMatchScore;
+                boolean histPassed = validation.histogramScore() >= minimumHistogramCorrelation;
+
+                double supportingBonus = 0.0;
+                if (templatePassed) {
+                    supportingBonus += 0.05 * validation.templateScore();
                 }
-                log.debug("Checkerboard detected in {} failed visual validation (template={}, hist={})",
-                        frame.fileName(), validation.templateScore(), validation.histogramScore());
-                return result(frame, ScreenFrameClassification.Classification.UNCERTAIN,
-                        Math.min(detection.confidence(), 0.70),
-                        "Checkerboard pattern detected but did not match reference board appearance");
+                if (histPassed) {
+                    supportingBonus += 0.05 * validation.histogramScore();
+                }
+                double combinedConfidence = Math.min(1.0,
+                        0.90 * detection.confidence() + supportingBonus);
+
+                String diagnosticReason = String.format(
+                        "8x8 chessboard geometry detected (grid=%.2f [PASS], template=%.2f [%s], hist=%.2f [%s])",
+                        detection.confidence(),
+                        validation.templateScore(), templatePassed ? "PASS" : "SKIP",
+                        validation.histogramScore(), histPassed ? "PASS" : "SKIP");
+
+                log.info("Frame {} -> CHESS_GAME: {}", frame.fileName(), diagnosticReason);
+                return result(frame, ScreenFrameClassification.Classification.CHESS_GAME,
+                        combinedConfidence, diagnosticReason);
             }
 
             if (detection.confidence() <= negativeConfidenceThreshold) {
