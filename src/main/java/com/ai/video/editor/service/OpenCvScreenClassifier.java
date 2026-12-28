@@ -163,40 +163,39 @@ public class OpenCvScreenClassifier {
                 boolean templatePassed = validation.templateScore() >= minimumTemplateMatchScore;
                 boolean histPassed = validation.histogramScore() >= minimumHistogramCorrelation;
 
-                if (templatePassed || histPassed) {
-                    double supportingBonus = (templatePassed ? 0.05 * validation.templateScore() : 0.0)
-                            + (histPassed ? 0.05 * validation.histogramScore() : 0.0);
-                    double combinedConfidence = Math.min(1.0,
-                            0.90 * detection.confidence() + supportingBonus);
+                log.info("Frame {} visual validation: grid={}, template={}, hist={}, templatePassed={}, histPassed={}",
+                        frame.fileName(),
+                        String.format("%.3f", detection.confidence()),
+                        String.format("%.3f", validation.templateScore()),
+                        String.format("%.3f", validation.histogramScore()),
+                        templatePassed,
+                        histPassed);
+
+                if (templatePassed && histPassed) {
+                    double combinedConfidence = 0.50 * detection.confidence()
+                            + 0.25 * validation.templateScore()
+                            + 0.25 * validation.histogramScore();
                     String reason = String.format(
-                            "8x8 chessboard geometry detected (grid=%.2f [PASS], template=%.2f [%s], hist=%.2f [%s])",
-                            detection.confidence(),
-                            validation.templateScore(), templatePassed ? "PASS" : "SKIP",
-                            validation.histogramScore(), histPassed ? "PASS" : "SKIP");
-                    log.info("Frame {} -> CHESS_GAME: {}", frame.fileName(), reason);
+                            "8x8 chessboard verified (grid=%.2f [PASS], template=%.2f [PASS], hist=%.2f [PASS])",
+                            detection.confidence(), validation.templateScore(), validation.histogramScore());
                     return result(frame, ScreenFrameClassification.Classification.CHESS_GAME,
                             combinedConfidence, reason);
                 }
 
-                // Grid matched, but BOTH template and color histogram failed
                 if (validation.templateScore() < 0.15 && validation.histogramScore() < 0.25) {
                     String reason = String.format(
                             "Grid-like pattern rejected as non-chess screen (grid=%.2f, template=%.2f [LOW], hist=%.2f [LOW])",
-                            detection.confidence(),
-                            validation.templateScore(),
-                            validation.histogramScore());
-                    log.info("Frame {} -> OTHER_SCREEN: {}", frame.fileName(), reason);
+                            detection.confidence(), validation.templateScore(), validation.histogramScore());
                     return result(frame, ScreenFrameClassification.Classification.OTHER_SCREEN,
                             1.0 - Math.max(validation.templateScore(), validation.histogramScore()),
                             reason);
                 }
 
                 String reason = String.format(
-                        "8x8 pattern detected but both appearance checks failed (grid=%.2f, template=%.2f [FAIL], hist=%.2f [FAIL])",
+                        "Checkerboard detected but did not pass both reference checks (grid=%.2f, template=%.2f [%s], hist=%.2f [%s])",
                         detection.confidence(),
-                        validation.templateScore(),
-                        validation.histogramScore());
-                log.info("Frame {} -> UNCERTAIN: {}", frame.fileName(), reason);
+                        validation.templateScore(), templatePassed ? "PASS" : "FAIL",
+                        validation.histogramScore(), histPassed ? "PASS" : "FAIL");
                 return result(frame, ScreenFrameClassification.Classification.UNCERTAIN,
                         Math.min(detection.confidence(), 0.70), reason);
             }
