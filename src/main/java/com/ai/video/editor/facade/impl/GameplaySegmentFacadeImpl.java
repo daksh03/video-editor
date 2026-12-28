@@ -54,9 +54,6 @@ public class GameplaySegmentFacadeImpl implements GameplaySegmentFacade {
         validateTimeline(timeline, recordingDuration);
         List<Double> gameplayTimestamps = uniqueGameplayTimestamps(timeline);
         List<GameplaySegment> segments = buildSegments(timeline, recordingDuration);
-        int includedGameplayFrames = segments.stream()
-                .mapToInt(GameplaySegment::detectedGameplayFrames)
-                .sum();
         GameplaySegmentResult result = new GameplaySegmentResult(
                 jobId,
                 timeline.size(),

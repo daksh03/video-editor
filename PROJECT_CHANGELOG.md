@@ -78,3 +78,10 @@
 
 ## 2026-12-28 — Improve OpenCV OTHER_SCREEN Detection & Supporting Evidence
 - **`OpenCvScreenClassifier.java`**: Kept 8x8 board geometry as the primary signal and required at least one supporting check (`template` or `hist`) to accept `CHESS_GAME` so valid gameplay frames with piece movement or highlights remain accepted. Classified high-grid frames where both `template` (< 0.15) and `hist` (< 0.25) are very low as `OTHER_SCREEN`, and kept borderline failures as `UNCERTAIN` with diagnostic reasons.
+
+## 2026-12-28 — End-to-End Vertical Chess Video Pipeline
+- Gameplay interval generation now includes every `CHESS_GAME` classification, excludes `UNCERTAIN` and `OTHER_SCREEN`, clips ranges to the selected recording duration, and no longer drops brief gameplay detections based on minimum-frame or minimum-duration thresholds.
+- Added `POST /api/video-jobs/{jobId}/process` to reuse valid saved screen samples/classifications where present, then run segmentation, gameplay trimming, move/commentary synchronization, subtitle creation, and final rendering in sequence. Job status advances through `PROCESSING` to `READY_FOR_REVIEW` or `FAILED`; intermediate work is retained on failures.
+- Added a local FFmpeg final renderer that preserves the cleaned video's audio, fits the source frame over a blurred 9:16 background (without cropping the chessboard), burns intro/commentary/outro captions from one `working/commentary.ass` file, and writes `output/final-short.mp4`.
+- Added `working/move-timestamps.json` using PGN SAN/ply data and made commentary cues follow their corresponding PGN plies. This repository has no chess move timestamp detector and the Chess Agent response contains no move times, so the current timeline is an explicitly labeled linear estimate (`LINEAR_PGN_PLY_ESTIMATE`), not exact observed move timing.
+- Added `video.rendering.ffmpeg-timeout-ms` (default 900000 ms). The original OBS recording remains read-only.
