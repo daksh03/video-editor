@@ -160,6 +160,12 @@ public class OpenCvScreenClassifier {
             if (detection.confidence() >= positiveConfidenceThreshold) {
                 VisualValidation validation = validateBoardAppearance(
                         grayFrame, resizedColorFrame, detection);
+                log.info("Frame {} visual validation: grid={}, template={}, hist={}, valid={}",
+                        frame.fileName(),
+                        String.format("%.3f", detection.confidence()),
+                        String.format("%.3f", validation.templateScore()),
+                        String.format("%.3f", validation.histogramScore()),
+                        validation.isValid());
                 if (validation.isValid()) {
                     double combinedConfidence = 0.50 * detection.confidence()
                             + 0.25 * validation.templateScore()

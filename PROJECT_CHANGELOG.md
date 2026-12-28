@@ -71,3 +71,7 @@
 
 ## 2026-12-28 — Improve Ollama Classification Reliability in Screen Detection
 - **`OllamaVisionFacadeImpl.java`**: Replaced strict enum parsing with a tolerant `parseClassificationLabel()` helper that logs and defaults invalid/unsupported labels (e.g., `UNCERTAN`) to `UNCERTAIN`. Preserved valid results from partial batches, limited individual retries to one attempt per missing frame, and ensured unresolved frames remain `UNCERTAIN` without blocking screen detection.
+
+## 2026-12-28 — Gate Ollama Fallback Behind Config & Increase Refinement Interval
+- **`ScreenDetectionFacadeImpl.java`**: Added `video.ollama.enabled` (default `false`) to skip all Ollama calls and preserve unresolved OpenCV frames as `UNCERTAIN` when disabled. Removed redundant individual retry logic in `classifyOllamaBatch()` since `OllamaVisionFacadeImpl` already handles single-attempt retries. Updated default refinement interval from `1` second to `5` seconds while keeping periodic probes inside long gameplay segments.
+- **`application.properties`**: Set `video.ollama.enabled=false` and `video.screen-detection.refinement-interval-seconds=5`.

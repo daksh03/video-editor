@@ -45,6 +45,7 @@ public class ScreenDetectionFacadeImpl implements ScreenDetectionFacade {
     private final int maxFrameWidth;
     private final double initialSampleIntervalSeconds;
     private final double refinementIntervalSeconds;
+    private final boolean ollamaEnabled;
 
     public ScreenDetectionFacadeImpl(
             ObjectMapper objectMapper,
@@ -55,10 +56,11 @@ public class ScreenDetectionFacadeImpl implements ScreenDetectionFacade {
             @Value("${video.recording.path:recordings}") String recordingPath,
             @Value("${video.ffmpeg.path:ffmpeg}") String ffmpegPath,
             @Value("${video.ffmpeg.timeout-ms:120000}") long ffmpegTimeoutMs,
+            @Value("${video.ollama.enabled:false}") boolean ollamaEnabled,
             @Value("${video.ollama.batch-size:5}") int batchSize,
             @Value("${video.screen-sampling.max-frame-width:480}") int maxFrameWidth,
             @Value("${video.screen-sampling.interval-seconds:10}") double initialSampleIntervalSeconds,
-            @Value("${video.screen-detection.refinement-interval-seconds:1}") double refinementIntervalSeconds) {
+            @Value("${video.screen-detection.refinement-interval-seconds:5}") double refinementIntervalSeconds) {
         if (batchSize <= 0) {
             throw new IllegalArgumentException("Ollama batch size must be greater than zero");
         }
@@ -75,12 +77,12 @@ public class ScreenDetectionFacadeImpl implements ScreenDetectionFacade {
         this.recordingDirectory = Path.of(recordingPath).toAbsolutePath().normalize();
         this.ffmpegPath = ffmpegPath;
         this.ffmpegTimeoutMs = ffmpegTimeoutMs;
+        this.ollamaEnabled = ollamaEnabled;
         this.batchSize = batchSize;
         this.maxFrameWidth = maxFrameWidth;
         this.initialSampleIntervalSeconds = initialSampleIntervalSeconds;
         this.refinementIntervalSeconds = refinementIntervalSeconds;
     }
-
     @Override
     public ScreenDetectionResult detectScreens(String jobId) throws IOException {
         validateJobId(jobId);
@@ -165,14 +167,23 @@ public class ScreenDetectionFacadeImpl implements ScreenDetectionFacade {
         for (ScreenFrameImage frame : frames) {
             ScreenFrameClassification openCvResult = openCvScreenClassifier.classify(frame);
             if (openCvResult.classification() == ScreenFrameClassification.Classification.UNCERTAIN) {
-                uncertainFrames.add(frame);
+                if (ollamaEnabled) {
+                    uncertainFrames.add(frame);
+                } else {
+                    classifications.add(openCvResult);
+                }
             } else {
                 classifications.add(openCvResult);
             }
         }
-        for (int from = 0; from < uncertainFrames.size(); from += batchSize) {
-            int to = Math.min(from + batchSize, uncertainFrames.size());
-            classifications.addAll(classifyOllamaBatch(uncertainFrames.subList(from, to)));
+        if (ollamaEnabled && !uncertainFrames.isEmpty()) {
+            for (int from = 0; from < uncertainFrames.size(); from += batchSize) {
+                int to = Math.min(from + batchSize, uncertainFrames.size());
+                classifications.addAll(classifyOllamaBatch(uncertainFrames.subList(from, to)));
+            }
+        } else if (!ollamaEnabled && !uncertainFrames.isEmpty()) {
+            log.info("Ollama fallback is disabled; preserved {} unresolved OpenCV frames as UNCERTAIN",
+                    uncertainFrames.size());
         }
         return classifications.stream()
                 .sorted(Comparator.comparingDouble(ScreenFrameClassification::timestampSeconds)
@@ -424,41 +435,21 @@ public class ScreenDetectionFacadeImpl implements ScreenDetectionFacade {
     }
 
     private List<ScreenFrameClassification> classifyOllamaBatch(List<ScreenFrameImage> batch) {
-        List<ScreenFrameClassification> results = null;
         try {
-            results = ollamaVisionFacade.classifyFrames(batch);
+            List<ScreenFrameClassification> results = ollamaVisionFacade.classifyFrames(batch);
+            List<ScreenFrameClassification> validResults = orderValidResults(batch, results);
+            if (validResults != null) {
+                return validResults;
+            }
+            log.warn("Ollama returned an incomplete or invalid batch for frames {}; keeping UNCERTAIN",
+                    batch.stream().map(ScreenFrameImage::fileName).toList());
         } catch (IOException | RuntimeException exception) {
-            log.warn("Ollama classification batch failed for frames {}; retrying individually",
+            log.warn("Ollama classification batch failed for frames {}; keeping UNCERTAIN",
                     batch.stream().map(ScreenFrameImage::fileName).toList(), exception);
         }
-
-        List<ScreenFrameClassification> validResults = orderValidResults(batch, results);
-        if (validResults != null) {
-            return validResults;
-        }
-        log.warn("Ollama returned an incomplete or invalid batch for frames {}; retrying individually",
-                batch.stream().map(ScreenFrameImage::fileName).toList());
-
-        List<ScreenFrameClassification> individualResults = new ArrayList<>(batch.size());
-        for (ScreenFrameImage frame : batch) {
-            try {
-                List<ScreenFrameClassification> individual =
-                        ollamaVisionFacade.classifyFrames(List.of(frame));
-                List<ScreenFrameClassification> validIndividual =
-                        orderValidResults(List.of(frame), individual);
-                if (validIndividual != null) {
-                    individualResults.add(validIndividual.getFirst());
-                } else {
-                    log.warn("Ollama returned an incomplete or invalid classification for frame {}",
-                            frame.fileName());
-                    individualResults.add(uncertainClassification(frame));
-                }
-            } catch (IOException | RuntimeException exception) {
-                log.warn("Ollama classification failed for frame {}", frame.fileName(), exception);
-                individualResults.add(uncertainClassification(frame));
-            }
-        }
-        return List.copyOf(individualResults);
+        return batch.stream()
+                .map(this::uncertainClassification)
+                .toList();
     }
 
     private List<ScreenFrameClassification> orderValidResults(
