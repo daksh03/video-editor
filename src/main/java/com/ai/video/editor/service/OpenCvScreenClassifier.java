@@ -171,7 +171,7 @@ public class OpenCvScreenClassifier {
                         templatePassed,
                         histPassed);
 
-                if (templatePassed && histPassed) {
+                if (histPassed) {
                     double combinedConfidence = 0.50 * detection.confidence()
                             + 0.25 * validation.templateScore()
                             + 0.25 * validation.histogramScore();
