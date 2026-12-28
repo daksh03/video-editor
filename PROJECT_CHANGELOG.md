@@ -23,6 +23,8 @@
 - Added `POST /api/video-jobs/{jobId}/screen-samples` to sample the associated recording at the configured interval and maximum width, save a timestamp manifest, and return the sampling result.
 - Made the screen sampling interval and maximum frame width configurable through `video.screen-sampling.interval-seconds` and `video.screen-sampling.max-frame-width`.
 - Added Ollama vision classification and `POST /api/video-jobs/{jobId}/screen-detection`; sampled manifest frames are classified in configured batches and results are saved to `working/screen-detection.json`.
-- Added one-time OpenCV native loading and multiscale chessboard-template classification before Ollama fallback for uncertain frames.
-- Added confidence and detection source to frame classifications, OpenCV/Ollama counts to detection summaries, and configurable template path and board scales.
+- Added one-time OpenCV native loading and chessboard classification before Ollama fallback for uncertain frames.
+- Added confidence and detection source to frame classifications, OpenCV/Ollama counts to detection summaries, and configurable board detection settings.
 - Upgraded OpenPnP OpenCV to 4.9.0-0 to support loading native libraries on ARM64.
+- Replaced pixel-template matching with geometry-based 8x8 alternating-square detection, classifying clear non-matches as `OTHER_SCREEN` and reserving Ollama fallback for uncertain frames.
+- Added partial-board evidence and contrast/sharpness checks so clipped or poor-quality frames remain `UNCERTAIN`.
