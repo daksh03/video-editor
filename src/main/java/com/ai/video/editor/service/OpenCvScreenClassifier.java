@@ -163,25 +163,42 @@ public class OpenCvScreenClassifier {
                 boolean templatePassed = validation.templateScore() >= minimumTemplateMatchScore;
                 boolean histPassed = validation.histogramScore() >= minimumHistogramCorrelation;
 
-                double supportingBonus = 0.0;
-                if (templatePassed) {
-                    supportingBonus += 0.05 * validation.templateScore();
+                if (templatePassed || histPassed) {
+                    double supportingBonus = (templatePassed ? 0.05 * validation.templateScore() : 0.0)
+                            + (histPassed ? 0.05 * validation.histogramScore() : 0.0);
+                    double combinedConfidence = Math.min(1.0,
+                            0.90 * detection.confidence() + supportingBonus);
+                    String reason = String.format(
+                            "8x8 chessboard geometry detected (grid=%.2f [PASS], template=%.2f [%s], hist=%.2f [%s])",
+                            detection.confidence(),
+                            validation.templateScore(), templatePassed ? "PASS" : "SKIP",
+                            validation.histogramScore(), histPassed ? "PASS" : "SKIP");
+                    log.info("Frame {} -> CHESS_GAME: {}", frame.fileName(), reason);
+                    return result(frame, ScreenFrameClassification.Classification.CHESS_GAME,
+                            combinedConfidence, reason);
                 }
-                if (histPassed) {
-                    supportingBonus += 0.05 * validation.histogramScore();
-                }
-                double combinedConfidence = Math.min(1.0,
-                        0.90 * detection.confidence() + supportingBonus);
 
-                String diagnosticReason = String.format(
-                        "8x8 chessboard geometry detected (grid=%.2f [PASS], template=%.2f [%s], hist=%.2f [%s])",
+                // Grid matched, but BOTH template and color histogram failed
+                if (validation.templateScore() < 0.15 && validation.histogramScore() < 0.25) {
+                    String reason = String.format(
+                            "Grid-like pattern rejected as non-chess screen (grid=%.2f, template=%.2f [LOW], hist=%.2f [LOW])",
+                            detection.confidence(),
+                            validation.templateScore(),
+                            validation.histogramScore());
+                    log.info("Frame {} -> OTHER_SCREEN: {}", frame.fileName(), reason);
+                    return result(frame, ScreenFrameClassification.Classification.OTHER_SCREEN,
+                            1.0 - Math.max(validation.templateScore(), validation.histogramScore()),
+                            reason);
+                }
+
+                String reason = String.format(
+                        "8x8 pattern detected but both appearance checks failed (grid=%.2f, template=%.2f [FAIL], hist=%.2f [FAIL])",
                         detection.confidence(),
-                        validation.templateScore(), templatePassed ? "PASS" : "SKIP",
-                        validation.histogramScore(), histPassed ? "PASS" : "SKIP");
-
-                log.info("Frame {} -> CHESS_GAME: {}", frame.fileName(), diagnosticReason);
-                return result(frame, ScreenFrameClassification.Classification.CHESS_GAME,
-                        combinedConfidence, diagnosticReason);
+                        validation.templateScore(),
+                        validation.histogramScore());
+                log.info("Frame {} -> UNCERTAIN: {}", frame.fileName(), reason);
+                return result(frame, ScreenFrameClassification.Classification.UNCERTAIN,
+                        Math.min(detection.confidence(), 0.70), reason);
             }
 
             if (detection.confidence() <= negativeConfidenceThreshold) {

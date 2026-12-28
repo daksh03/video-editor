@@ -75,3 +75,6 @@
 ## 2026-12-28 — Gate Ollama Fallback Behind Config & Increase Refinement Interval
 - **`ScreenDetectionFacadeImpl.java`**: Added `video.ollama.enabled` (default `false`) to skip all Ollama calls and preserve unresolved OpenCV frames as `UNCERTAIN` when disabled. Removed redundant individual retry logic in `classifyOllamaBatch()` since `OllamaVisionFacadeImpl` already handles single-attempt retries. Updated default refinement interval from `1` second to `5` seconds while keeping periodic probes inside long gameplay segments.
 - **`application.properties`**: Set `video.ollama.enabled=false` and `video.screen-detection.refinement-interval-seconds=5`.
+
+## 2026-12-28 — Improve OpenCV OTHER_SCREEN Detection & Supporting Evidence
+- **`OpenCvScreenClassifier.java`**: Kept 8x8 board geometry as the primary signal and required at least one supporting check (`template` or `hist`) to accept `CHESS_GAME` so valid gameplay frames with piece movement or highlights remain accepted. Classified high-grid frames where both `template` (< 0.15) and `hist` (< 0.25) are very low as `OTHER_SCREEN`, and kept borderline failures as `UNCERTAIN` with diagnostic reasons.
