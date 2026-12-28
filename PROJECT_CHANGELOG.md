@@ -28,3 +28,8 @@
 - Upgraded OpenPnP OpenCV to 4.9.0-0 to support loading native libraries on ARM64.
 - Replaced pixel-template matching with geometry-based 8x8 alternating-square detection, classifying clear non-matches as `OTHER_SCREEN` and reserving Ollama fallback for uncertain frames.
 - Added partial-board evidence and contrast/sharpness checks so clipped or poor-quality frames remain `UNCERTAIN`.
+
+## 2026-12-28 - Gameplay segment detection
+
+- Added configurable gameplay-segment detection from the saved screen timeline, merging short classification gaps, filtering isolated/short detections, and saving results to `working/gameplay-segments.json`.
+- Added `POST /api/video-jobs/{jobId}/gameplay-segments` to return the detected gameplay intervals.

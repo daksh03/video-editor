@@ -1,6 +1,7 @@
 package com.ai.video.editor.controller;
 
 import com.ai.video.editor.dto.FrameExtractionRequest;
+import com.ai.video.editor.dto.GameplaySegmentResult;
 import com.ai.video.editor.dto.RecordingInfo;
 import com.ai.video.editor.dto.RecordingSelectionRequest;
 import com.ai.video.editor.dto.ScreenDetectionResult;
@@ -8,6 +9,7 @@ import com.ai.video.editor.dto.ScreenSamplingResult;
 import com.ai.video.editor.dto.VideoJobRequest;
 import com.ai.video.editor.dto.VideoJobResponse;
 import com.ai.video.editor.facade.FrameExtractionFacade;
+import com.ai.video.editor.facade.GameplaySegmentFacade;
 import com.ai.video.editor.facade.RecordingDiscoveryFacade;
 import com.ai.video.editor.facade.ScreenDetectionFacade;
 import com.ai.video.editor.facade.ScreenSamplingFacade;
@@ -34,6 +36,7 @@ public class EditorController {
     private FrameExtractionFacade frameExtractionFacade;
     private ScreenSamplingFacade screenSamplingFacade;
     private ScreenDetectionFacade screenDetectionFacade;
+    private GameplaySegmentFacade gameplaySegmentFacade;
 
     @Autowired
     public EditorController(
@@ -41,12 +44,14 @@ public class EditorController {
             RecordingDiscoveryFacade recordingDiscoveryFacade,
             FrameExtractionFacade frameExtractionFacade,
             ScreenSamplingFacade screenSamplingFacade,
-            ScreenDetectionFacade screenDetectionFacade) {
+            ScreenDetectionFacade screenDetectionFacade,
+            GameplaySegmentFacade gameplaySegmentFacade) {
         this.videoJobFacade = videoJobFacade;
         this.recordingDiscoveryFacade = recordingDiscoveryFacade;
         this.frameExtractionFacade = frameExtractionFacade;
         this.screenSamplingFacade = screenSamplingFacade;
         this.screenDetectionFacade = screenDetectionFacade;
+        this.gameplaySegmentFacade = gameplaySegmentFacade;
     }
 
     public EditorController() {
@@ -70,6 +75,10 @@ public class EditorController {
 
     public void setScreenDetectionFacade(ScreenDetectionFacade screenDetectionFacade) {
         this.screenDetectionFacade = screenDetectionFacade;
+    }
+
+    public void setGameplaySegmentFacade(GameplaySegmentFacade gameplaySegmentFacade) {
+        this.gameplaySegmentFacade = gameplaySegmentFacade;
     }
 
     @GetMapping("/api/recordings")
@@ -143,6 +152,23 @@ public class EditorController {
             log.warn("Screen detection failed for video job {}", jobId, exception);
             throw new ResponseStatusException(
                     HttpStatus.UNPROCESSABLE_ENTITY, "Screen detection failed for this video job", exception);
+        }
+    }
+
+    @PostMapping("/api/video-jobs/{jobId}/gameplay-segments")
+    public ResponseEntity<GameplaySegmentResult> detectGameplaySegments(@PathVariable String jobId) {
+        if (jobId == null || !jobId.matches("[A-Za-z0-9][A-Za-z0-9._-]*")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A valid jobId is required");
+        }
+        try {
+            return ResponseEntity.ok(gameplaySegmentFacade.detectGameplaySegments(jobId));
+        } catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, exception.getMessage(), exception);
+        } catch (IOException exception) {
+            log.warn("Gameplay segment detection failed for video job {}", jobId, exception);
+            throw new ResponseStatusException(
+                    HttpStatus.UNPROCESSABLE_ENTITY, "Gameplay segment detection failed for this video job",
+                    exception);
         }
     }
 
