@@ -44,7 +44,7 @@
 
 - Ollama vision batches with invalid or incomplete results are retried one image at a time; frames that still fail or return invalid results are preserved as `UNCERTAIN` with source `OLLAMA`.
 - Screen detection validates Ollama frame identities, retries invalid responses individually, and ensures each sampled frame has one final classification while preserving OpenCV results.
-
+- 
 ## 2026-12-28 - Faster gameplay clip encoding
 
 - Added the H.264 `ultrafast` preset and CRF 23, and switched audio to stream copy for gameplay trimming.
@@ -68,3 +68,6 @@
 - **`OpenCvScreenClassifier.java`**: Added multi-factor visual validation against the reference board image (`template.jpg`) using normalized grayscale template matching (`TM_CCOEFF_NORMED`) and HSV color histogram correlation (`HISTCMP_CORREL`). An 8x8 checkerboard pattern alone can no longer classify a frame as `CHESS_GAME`; unverified matches fall back to `UNCERTAIN` for Ollama review.
 - **`ScreenDetectionFacadeImpl.java`**: Extended `findRefinementTimestamps()` to periodically probe inside long continuous `CHESS_GAME` stretches (in addition to boundaries and `UNCERTAIN` frames) so extended false-positive regions can be discovered.
 - **`GameplaySegmentFacadeImpl.java`**: Updated `buildSegments()` so both `OTHER_SCREEN` and `UNCERTAIN` frames close and split active gameplay segments.
+
+## 2026-12-28 — Improve Ollama Classification Reliability in Screen Detection
+- **`OllamaVisionFacadeImpl.java`**: Replaced strict enum parsing with a tolerant `parseClassificationLabel()` helper that logs and defaults invalid/unsupported labels (e.g., `UNCERTAN`) to `UNCERTAIN`. Preserved valid results from partial batches, limited individual retries to one attempt per missing frame, and ensured unresolved frames remain `UNCERTAIN` without blocking screen detection.
