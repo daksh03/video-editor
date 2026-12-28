@@ -51,6 +51,27 @@ public class OllamaVisionFacadeImpl implements OllamaVisionFacade {
             return List.of();
         }
 
+        try {
+            return requestClassifications(frames);
+        } catch (IOException | RuntimeException exception) {
+            log.warn("Ollama returned an invalid batch for frames {}; retrying individually",
+                    frames.stream().map(ScreenFrameImage::fileName).toList(), exception);
+        }
+
+        List<ScreenFrameClassification> classifications = new ArrayList<>(frames.size());
+        for (ScreenFrameImage frame : frames) {
+            try {
+                classifications.add(requestClassifications(List.of(frame)).getFirst());
+            } catch (IOException | RuntimeException exception) {
+                log.warn("Ollama classification failed for frame {}", frame.fileName(), exception);
+                classifications.add(uncertainClassification(frame));
+            }
+        }
+        return List.copyOf(classifications);
+    }
+
+    private List<ScreenFrameClassification> requestClassifications(List<ScreenFrameImage> frames)
+            throws IOException {
         List<String> images = frames.stream()
                 .map(frame -> Base64.getEncoder().encodeToString(frame.imageBytes()))
                 .toList();
@@ -72,15 +93,23 @@ public class OllamaVisionFacadeImpl implements OllamaVisionFacade {
                     .retrieve()
                     .body(JsonNode.class);
         } catch (RestClientException exception) {
-            log.warn("Ollama vision request failed for {} images", frames.size(), exception);
             throw new IOException("Ollama vision request failed", exception);
         }
-
         String content = response == null ? null : response.path("message").path("content").asText(null);
         if (content == null || content.isBlank()) {
             throw new IOException("Ollama returned an empty vision response");
         }
         return parseClassifications(content, frames);
+    }
+
+    private ScreenFrameClassification uncertainClassification(ScreenFrameImage frame) {
+        return new ScreenFrameClassification(
+                frame.fileName(),
+                frame.timestampSeconds(),
+                ScreenFrameClassification.Classification.UNCERTAIN,
+                "Ollama could not produce a valid classification",
+                null,
+                ScreenFrameClassification.DetectionSource.OLLAMA);
     }
 
     private List<ScreenFrameClassification> parseClassifications(

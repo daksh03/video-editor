@@ -3,7 +3,8 @@ package com.ai.video.editor.facade.impl;
 import com.ai.video.editor.dto.GameplaySegment;
 import com.ai.video.editor.dto.GameplaySegmentResult;
 import com.ai.video.editor.dto.RecordingInfo;
-import com.ai.video.editor.dto.TrimmedSegment;
+import com.ai.video.editor.dto.ScreenDetectionResult;
+import com.ai.video.editor.dto.ScreenFrameClassification;
 import com.ai.video.editor.dto.VideoJobMetadata;
 import com.ai.video.editor.dto.VideoTrimmingResult;
 import com.ai.video.editor.facade.RecordingDiscoveryFacade;
@@ -21,7 +22,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 @Service
@@ -32,7 +32,7 @@ public class VideoTrimmingFacadeImpl implements VideoTrimmingFacade {
     private final Path recordingDirectory;
     private final Path jobsDirectory;
     private final String ffmpegPath;
-    private final long ffmpegTimeoutMs;
+    private final long trimmingTimeoutMs;
     private final double paddingBeforeSeconds;
     private final double paddingAfterSeconds;
     private final double sampleIntervalSeconds;
@@ -43,18 +43,18 @@ public class VideoTrimmingFacadeImpl implements VideoTrimmingFacade {
             @Value("${video.recording.path:recordings}") String recordingPath,
             @Value("${video.jobs.directory:jobs}") String jobsPath,
             @Value("${video.ffmpeg.path:ffmpeg}") String ffmpegPath,
-            @Value("${video.ffmpeg.timeout-ms:120000}") long ffmpegTimeoutMs,
+            @Value("${video.trimming.ffmpeg-timeout-ms:600000}") long trimmingTimeoutMs,
             @Value("${video.trimming.padding-before-seconds:2}") double paddingBeforeSeconds,
             @Value("${video.trimming.padding-after-seconds:2}") double paddingAfterSeconds,
             @Value("${video.screen-sampling.interval-seconds:10}") double sampleIntervalSeconds) {
         validateConfiguration(
-                ffmpegTimeoutMs, paddingBeforeSeconds, paddingAfterSeconds, sampleIntervalSeconds);
+                trimmingTimeoutMs, paddingBeforeSeconds, paddingAfterSeconds, sampleIntervalSeconds);
         this.objectMapper = objectMapper;
         this.recordingDiscoveryFacade = recordingDiscoveryFacade;
         this.recordingDirectory = Path.of(recordingPath).toAbsolutePath().normalize();
         this.jobsDirectory = Path.of(jobsPath).toAbsolutePath().normalize();
         this.ffmpegPath = ffmpegPath;
-        this.ffmpegTimeoutMs = ffmpegTimeoutMs;
+        this.trimmingTimeoutMs = trimmingTimeoutMs;
         this.paddingBeforeSeconds = paddingBeforeSeconds;
         this.paddingAfterSeconds = paddingAfterSeconds;
         this.sampleIntervalSeconds = sampleIntervalSeconds;
@@ -72,9 +72,19 @@ public class VideoTrimmingFacadeImpl implements VideoTrimmingFacade {
         validateRecordingDuration(recordingDuration);
 
         Path outputDirectory = createTrimmedSegmentsDirectory(workingDirectory);
-        List<StagedClip> stagedClips = new ArrayList<>();
+        Path outputVideo = outputDirectory.resolve("cleaned-video.mp4");
+        validateOutputTarget(outputVideo);
+        Path temporaryVideo = null;
         try {
-            List<TrimmedSegment> manifestClips = new ArrayList<>(segments.segments().size());
+            if (segments.segments().isEmpty()) {
+                return saveEmptyResult(
+                        outputDirectory, outputVideo, jobId, "NO_GAMEPLAY_SEGMENTS", 0);
+            }
+
+            ScreenDetectionResult detections = readScreenDetection(workingDirectory, jobId);
+            List<TimeRange> otherScreenRanges = getOtherScreenRanges(detections, recordingDuration);
+            List<TimeRange> ranges = new ArrayList<>(segments.segments().size());
+            double totalDuration = 0;
             for (int index = 0; index < segments.segments().size(); index++) {
                 GameplaySegment segment = segments.segments().get(index);
                 validateSegment(segment, recordingDuration, index + 1);
@@ -84,26 +94,32 @@ public class VideoTrimmingFacadeImpl implements VideoTrimmingFacade {
                 if (!Double.isFinite(start) || !Double.isFinite(end) || end <= start) {
                     throw new IOException("Gameplay segment has an invalid padded time range");
                 }
-
-                String fileName = String.format(Locale.ROOT, "segment-%04d.mp4", segment.segmentNumber());
-                Path target = outputDirectory.resolve(fileName);
-                validateOutputTarget(target);
-                Path temporaryClip = trimClip(recording, outputDirectory, start, end - start);
-                stagedClips.add(new StagedClip(temporaryClip, target));
-                manifestClips.add(new TrimmedSegment(fileName, start, end, end - start));
+                for (TimeRange range : subtractOtherScreenRanges(
+                        new TimeRange(start, end), otherScreenRanges)) {
+                    if (!ranges.isEmpty() && range.startSeconds() < ranges.getLast().endSeconds()) {
+                        throw new IOException("Gameplay segments must be chronological and non-overlapping");
+                    }
+                    ranges.add(range);
+                    totalDuration += range.endSeconds() - range.startSeconds();
+                }
             }
 
-            for (StagedClip stagedClip : stagedClips) {
-                moveClip(stagedClip.temporaryPath(), stagedClip.targetPath());
+            if (ranges.isEmpty()) {
+                return saveEmptyResult(
+                        outputDirectory, outputVideo, jobId, "NO_GAMEPLAY_CONTENT", 0);
             }
+            temporaryVideo = trimAndConcat(recording, outputDirectory, ranges, metadata.videoMetadata().getAudioCodec());
+            moveVideo(temporaryVideo, outputVideo);
             VideoTrimmingResult result = new VideoTrimmingResult(
-                    jobId, manifestClips.size(), List.copyOf(manifestClips));
+                    jobId, "COMPLETED", outputVideo.getFileName().toString(),
+                    totalDuration, segments.segments().size());
             saveManifest(outputDirectory, result);
-            log.info("Trimmed {} gameplay segments for video job {}", result.clipCount(), jobId);
+            log.info("Combined {} gameplay segments into {} for video job {}",
+                    result.includedGameplaySegmentCount(), result.outputFileName(), jobId);
             return result;
         } finally {
-            for (StagedClip stagedClip : stagedClips) {
-                Files.deleteIfExists(stagedClip.temporaryPath());
+            if (temporaryVideo != null) {
+                Files.deleteIfExists(temporaryVideo);
             }
         }
     }
@@ -185,54 +201,191 @@ public class VideoTrimmingFacadeImpl implements VideoTrimmingFacade {
         return realOutputDirectory;
     }
 
-    private Path trimClip(Path recording, Path outputDirectory, double start, double duration)
+    private Path trimAndConcat(
+            Path recording, Path outputDirectory, List<TimeRange> ranges, String audioCodec)
             throws IOException {
-        Path temporaryClip = Files.createTempFile(outputDirectory, ".trim-", ".mp4");
-        Path processOutput = Files.createTempFile(outputDirectory, ".ffmpeg-", ".log");
+        Path temporaryVideo = Files.createTempFile(outputDirectory, ".trim-", ".mp4");
+        Path processOutput = null;
         try {
-            Process process = new ProcessBuilder(
-                    ffmpegPath,
-                    "-nostdin",
-                    "-hide_banner",
-                    "-loglevel", "error",
-                    "-y",
-                    "-ss", Double.toString(start),
-                    "-i", recording.toString(),
-                    "-t", Double.toString(duration),
-                    "-map", "0:v:0",
-                    "-map", "0:a?",
-                    "-c:v", "libx264",
-                    "-c:a", "aac",
-                    "-movflags", "+faststart",
-                    temporaryClip.toString())
+            processOutput = Files.createTempFile(outputDirectory, ".ffmpeg-", ".log");
+            List<String> command = buildConcatCommand(
+                    recording, temporaryVideo, ranges, audioCodec != null && !audioCodec.isBlank());
+            Process process = new ProcessBuilder(command)
                     .redirectErrorStream(true)
                     .redirectOutput(processOutput.toFile())
                     .start();
 
             try {
-                if (!process.waitFor(ffmpegTimeoutMs, TimeUnit.MILLISECONDS)) {
-                    process.destroyForcibly();
-                    process.waitFor();
-                    throw new IOException("ffmpeg timed out after " + ffmpegTimeoutMs + " ms");
+                if (!process.waitFor(trimmingTimeoutMs, TimeUnit.MILLISECONDS)) {
+                    destroyAndWait(process);
+                    throw new IOException("ffmpeg timed out after " + trimmingTimeoutMs + " ms");
                 }
             } catch (InterruptedException exception) {
-                process.destroyForcibly();
+                destroyAndWait(process);
                 Thread.currentThread().interrupt();
                 throw new IOException("Interrupted while waiting for ffmpeg", exception);
             }
 
-            if (process.exitValue() != 0 || Files.size(temporaryClip) == 0) {
+            if (process.exitValue() != 0 || Files.size(temporaryVideo) == 0) {
                 String output = Files.readString(processOutput);
-                log.warn("ffmpeg failed to trim segment at {} seconds for {}: {}",
-                        start, recording.getFileName(), output.trim());
-                throw new IOException("ffmpeg could not trim gameplay segment starting at " + start + " seconds");
+                log.warn("ffmpeg failed to combine gameplay segments from {} for {}: {}",
+                        ranges, recording.getFileName(), output.trim());
+                throw new IOException("ffmpeg could not combine gameplay segments");
             }
-            return temporaryClip;
+            return temporaryVideo;
         } catch (IOException | RuntimeException exception) {
-            Files.deleteIfExists(temporaryClip);
+            log.warn("FFmpeg trimming failed for gameplay ranges {} (timeout {} ms)",
+                    ranges, trimmingTimeoutMs, exception);
+            try {
+                Files.deleteIfExists(temporaryVideo);
+            } catch (IOException cleanupException) {
+                exception.addSuppressed(cleanupException);
+            }
             throw exception;
         } finally {
-            Files.deleteIfExists(processOutput);
+            if (processOutput != null) {
+                Files.deleteIfExists(processOutput);
+            }
+        }
+    }
+
+    private List<String> buildConcatCommand(
+            Path recording, Path output, List<TimeRange> ranges, boolean hasAudio) {
+        List<String> command = new ArrayList<>();
+        command.addAll(List.of(
+                ffmpegPath,
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel", "error",
+                "-y"));
+        for (TimeRange range : ranges) {
+            command.addAll(List.of(
+                    "-ss", Double.toString(range.startSeconds()),
+                    "-t", Double.toString(range.endSeconds() - range.startSeconds()),
+                    "-i", recording.toString()));
+        }
+
+        StringBuilder filter = new StringBuilder();
+        for (int index = 0; index < ranges.size(); index++) {
+            filter.append('[').append(index).append(":v:0]")
+                    .append("setpts=PTS-STARTPTS[v").append(index).append("];");
+            if (hasAudio) {
+                filter.append('[').append(index).append(":a:0]")
+                        .append("aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS[a")
+                        .append(index).append("];");
+            }
+        }
+        for (int index = 0; index < ranges.size(); index++) {
+            filter.append("[v").append(index).append(']');
+            if (hasAudio) {
+                filter.append("[a").append(index).append(']');
+            }
+        }
+        filter.append("concat=n=").append(ranges.size())
+                .append(":v=1:a=").append(hasAudio ? 1 : 0)
+                .append("[vout]");
+        if (hasAudio) {
+            filter.append("[aout]");
+        }
+
+        command.addAll(List.of("-filter_complex", filter.toString(), "-map", "[vout]"));
+        if (hasAudio) {
+            command.addAll(List.of("-map", "[aout]", "-c:a", "aac"));
+        }
+        command.addAll(List.of(
+                "-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-crf", "23",
+                "-movflags", "+faststart",
+                output.toString()));
+        return command;
+    }
+
+    private ScreenDetectionResult readScreenDetection(Path workingDirectory, String jobId) throws IOException {
+        Path detectionFile = workingDirectory.resolve("screen-detection.json");
+        if (!Files.isRegularFile(detectionFile, LinkOption.NOFOLLOW_LINKS)
+                || Files.isSymbolicLink(detectionFile)) {
+            throw new IOException("Screen-detection results were not found for this video job");
+        }
+        ScreenDetectionResult result =
+                objectMapper.readValue(detectionFile.toFile(), ScreenDetectionResult.class);
+        if (result == null || result.frames() == null || !jobId.equals(result.jobId())) {
+            throw new IOException("Screen-detection results are invalid");
+        }
+        return result;
+    }
+
+    private List<TimeRange> getOtherScreenRanges(
+            ScreenDetectionResult detections, double recordingDuration) throws IOException {
+        List<TimeRange> ranges = new ArrayList<>();
+        for (ScreenFrameClassification frame : detections.frames()) {
+            if (frame == null || frame.classification() == null
+                    || !Double.isFinite(frame.timestampSeconds()) || frame.timestampSeconds() < 0) {
+                throw new IOException("Screen-detection results contain an invalid frame");
+            }
+            if (frame.classification() == ScreenFrameClassification.Classification.OTHER_SCREEN
+                    && frame.timestampSeconds() < recordingDuration) {
+                double end = Math.min(recordingDuration, frame.timestampSeconds() + sampleIntervalSeconds);
+                ranges.add(new TimeRange(frame.timestampSeconds(), end));
+            }
+        }
+        ranges.sort(java.util.Comparator.comparingDouble(TimeRange::startSeconds));
+        return ranges;
+    }
+
+    private List<TimeRange> subtractOtherScreenRanges(
+            TimeRange gameplayRange, List<TimeRange> otherScreenRanges) {
+        List<TimeRange> remaining = new ArrayList<>();
+        double cursor = gameplayRange.startSeconds();
+        for (TimeRange otherScreen : otherScreenRanges) {
+            if (otherScreen.endSeconds() <= cursor) {
+                continue;
+            }
+            if (otherScreen.startSeconds() >= gameplayRange.endSeconds()) {
+                break;
+            }
+            if (otherScreen.startSeconds() > cursor) {
+                remaining.add(new TimeRange(cursor,
+                        Math.min(otherScreen.startSeconds(), gameplayRange.endSeconds())));
+            }
+            cursor = Math.max(cursor, otherScreen.endSeconds());
+            if (cursor >= gameplayRange.endSeconds()) {
+                break;
+            }
+        }
+        if (cursor < gameplayRange.endSeconds()) {
+            remaining.add(new TimeRange(cursor, gameplayRange.endSeconds()));
+        }
+        return remaining.stream()
+                .filter(range -> range.endSeconds() > range.startSeconds())
+                .toList();
+    }
+
+    private VideoTrimmingResult saveEmptyResult(
+            Path outputDirectory,
+            Path outputVideo,
+            String jobId,
+            String status,
+            int segmentCount) throws IOException {
+        Files.deleteIfExists(outputVideo);
+        VideoTrimmingResult result = new VideoTrimmingResult(jobId, status, null, 0, segmentCount);
+        saveManifest(outputDirectory, result);
+        log.info("No cleaned video generated for job {}: {}", jobId, status);
+        return result;
+    }
+
+    private void destroyAndWait(Process process) {
+        process.destroyForcibly();
+        boolean interrupted = false;
+        while (process.isAlive()) {
+            try {
+                process.waitFor();
+            } catch (InterruptedException exception) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -289,11 +442,11 @@ public class VideoTrimmingFacadeImpl implements VideoTrimmingFacade {
         }
     }
 
-    private void moveClip(Path temporaryClip, Path target) throws IOException {
+    private void moveVideo(Path temporaryVideo, Path target) throws IOException {
         try {
-            Files.move(temporaryClip, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(temporaryVideo, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (AtomicMoveNotSupportedException exception) {
-            Files.move(temporaryClip, target, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(temporaryVideo, target, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
@@ -332,7 +485,7 @@ public class VideoTrimmingFacadeImpl implements VideoTrimmingFacade {
     private void validateConfiguration(
             long timeoutMs, double paddingBefore, double paddingAfter, double sampleInterval) {
         if (timeoutMs <= 0) {
-            throw new IllegalArgumentException("ffmpeg timeout must be greater than zero");
+            throw new IllegalArgumentException("Trimming ffmpeg timeout must be greater than zero");
         }
         if (!Double.isFinite(paddingBefore) || paddingBefore < 0
                 || !Double.isFinite(paddingAfter) || paddingAfter < 0) {
@@ -343,6 +496,6 @@ public class VideoTrimmingFacadeImpl implements VideoTrimmingFacade {
         }
     }
 
-    private record StagedClip(Path temporaryPath, Path targetPath) {
+    private record TimeRange(double startSeconds, double endSeconds) {
     }
 }

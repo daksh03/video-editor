@@ -75,14 +75,13 @@ public class ScreenDetectionFacadeImpl implements ScreenDetectionFacade {
         for (int from = 0; from < uncertainFrames.size(); from += batchSize) {
             int to = Math.min(from + batchSize, uncertainFrames.size());
             List<ScreenFrameImage> batch = uncertainFrames.subList(from, to);
-            List<ScreenFrameClassification> batchResults = ollamaVisionFacade.classifyFrames(batch);
-            if (batchResults == null || batchResults.size() != batch.size()) {
-                throw new IOException("Ollama returned an incomplete classification batch");
-            }
-            classifications.addAll(batchResults);
+            classifications.addAll(classifyOllamaBatch(batch));
         }
         classifications.sort(Comparator.comparingDouble(ScreenFrameClassification::timestampSeconds)
                 .thenComparing(ScreenFrameClassification::fileName));
+        if (classifications.size() != manifest.size()) {
+            throw new IOException("Screen detection did not produce exactly one result per sampled frame");
+        }
 
         long chessGameCount = count(classifications, ScreenFrameClassification.Classification.CHESS_GAME);
         long otherScreenCount = count(classifications, ScreenFrameClassification.Classification.OTHER_SCREEN);
@@ -120,6 +119,85 @@ public class ScreenDetectionFacadeImpl implements ScreenDetectionFacade {
                 classifications.size(), jobId, openCvCount, ollamaCount,
                 chessGameCount, otherScreenCount, uncertainCount);
         return result;
+    }
+
+    private List<ScreenFrameClassification> classifyOllamaBatch(List<ScreenFrameImage> batch) {
+        List<ScreenFrameClassification> results = null;
+        try {
+            results = ollamaVisionFacade.classifyFrames(batch);
+        } catch (IOException | RuntimeException exception) {
+            log.warn("Ollama classification batch failed for frames {}; retrying individually",
+                    batch.stream().map(ScreenFrameImage::fileName).toList(), exception);
+        }
+
+        List<ScreenFrameClassification> validResults = orderValidResults(batch, results);
+        if (validResults != null) {
+            return validResults;
+        }
+        log.warn("Ollama returned an incomplete or invalid batch for frames {}; retrying individually",
+                batch.stream().map(ScreenFrameImage::fileName).toList());
+
+        List<ScreenFrameClassification> individualResults = new ArrayList<>(batch.size());
+        for (ScreenFrameImage frame : batch) {
+            try {
+                List<ScreenFrameClassification> individual =
+                        ollamaVisionFacade.classifyFrames(List.of(frame));
+                List<ScreenFrameClassification> validIndividual =
+                        orderValidResults(List.of(frame), individual);
+                if (validIndividual != null) {
+                    individualResults.add(validIndividual.getFirst());
+                } else {
+                    log.warn("Ollama returned an incomplete or invalid classification for frame {}",
+                            frame.fileName());
+                    individualResults.add(uncertainClassification(frame));
+                }
+            } catch (IOException | RuntimeException exception) {
+                log.warn("Ollama classification failed for frame {}", frame.fileName(), exception);
+                individualResults.add(uncertainClassification(frame));
+            }
+        }
+        return List.copyOf(individualResults);
+    }
+
+    private List<ScreenFrameClassification> orderValidResults(
+            List<ScreenFrameImage> frames, List<ScreenFrameClassification> results) {
+        if (results == null || results.size() != frames.size()) {
+            return null;
+        }
+        java.util.Map<String, ScreenFrameImage> expectedFrames = new java.util.HashMap<>();
+        for (ScreenFrameImage frame : frames) {
+            if (expectedFrames.putIfAbsent(frame.fileName(), frame) != null) {
+                return null;
+            }
+        }
+        java.util.Map<String, ScreenFrameClassification> resultsByFileName = new java.util.HashMap<>();
+        for (ScreenFrameClassification result : results) {
+            if (result == null
+                    || result.classification() == null
+                    || result.detectionSource() != ScreenFrameClassification.DetectionSource.OLLAMA) {
+                return null;
+            }
+            ScreenFrameImage expectedFrame = expectedFrames.get(result.fileName());
+            if (expectedFrame == null
+                    || Double.compare(expectedFrame.timestampSeconds(), result.timestampSeconds()) != 0
+                    || resultsByFileName.putIfAbsent(result.fileName(), result) != null) {
+                return null;
+            }
+        }
+        if (resultsByFileName.size() != frames.size()) {
+            return null;
+        }
+        return frames.stream().map(frame -> resultsByFileName.get(frame.fileName())).toList();
+    }
+
+    private ScreenFrameClassification uncertainClassification(ScreenFrameImage frame) {
+        return new ScreenFrameClassification(
+                frame.fileName(),
+                frame.timestampSeconds(),
+                ScreenFrameClassification.Classification.UNCERTAIN,
+                "Ollama could not produce a valid classification",
+                null,
+                ScreenFrameClassification.DetectionSource.OLLAMA);
     }
 
     private long count(

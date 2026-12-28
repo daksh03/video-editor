@@ -39,3 +39,21 @@
 - Added FFmpeg-backed trimming of detected gameplay segments from the job's selected original recording, with configurable before/after padding and the existing FFmpeg path/timeout settings.
 - Saved encoded clips and a JSON manifest with each clip's filename and actual padded time range under `working/trimmed-segments/`; the source recording is read-only.
 - Added `POST /api/video-jobs/{jobId}/trim-gameplay-segments`. No merging, subtitles, or final rendering is performed.
+
+## 2026-12-28 - Ollama classification batch recovery
+
+- Ollama vision batches with invalid or incomplete results are retried one image at a time; frames that still fail or return invalid results are preserved as `UNCERTAIN` with source `OLLAMA`.
+- Screen detection validates Ollama frame identities, retries invalid responses individually, and ensures each sampled frame has one final classification while preserving OpenCV results.
+
+## 2026-12-28 - Faster gameplay clip encoding
+
+- Added the H.264 `ultrafast` preset and CRF 23, and switched audio to stream copy for gameplay trimming.
+- Added a dedicated configurable trimming FFmpeg timeout, defaulting to 600000 ms, without changing timeouts for other FFmpeg operations.
+- Ensured failed, timed-out, and interrupted trimming attempts remove incomplete temporary clips and log the segment timing and configured timeout.
+
+## 2026-12-28 - Combined cleaned gameplay video
+
+- Changed gameplay trimming to combine chronological padded gameplay ranges into one `cleaned-video.mp4` instead of producing separate segment clips.
+- Excluded time ranges classified as `OTHER_SCREEN`, and updated the response and manifest to describe the single output file, its duration, and included gameplay-segment count.
+- Return an explicit `NO_GAMEPLAY_SEGMENTS` or `NO_GAMEPLAY_CONTENT` status without invoking FFmpeg when no content remains; temporary output files are cleaned after success or failure.
+- Re-encode source audio for the single-pass concat filter; retain the existing H.264 ultrafast/CRF 23 video settings and faststart output.
