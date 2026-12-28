@@ -4,6 +4,7 @@ import com.ai.video.editor.dto.GameplaySegment;
 import com.ai.video.editor.dto.GameplaySegmentResult;
 import com.ai.video.editor.dto.ScreenDetectionResult;
 import com.ai.video.editor.dto.ScreenFrameClassification;
+import com.ai.video.editor.dto.VideoJobMetadata;
 import com.ai.video.editor.facade.GameplaySegmentFacade;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -17,7 +18,6 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 
 @Service
@@ -26,25 +26,17 @@ public class GameplaySegmentFacadeImpl implements GameplaySegmentFacade {
     private final ObjectMapper objectMapper;
     private final Path jobsDirectory;
     private final double sampleIntervalSeconds;
-    private final double maximumGapSeconds;
-    private final double minimumDurationSeconds;
-    private final int minimumGameplayFrames;
 
     public GameplaySegmentFacadeImpl(
             ObjectMapper objectMapper,
             @Value("${video.jobs.directory:jobs}") String jobsPath,
-            @Value("${video.screen-sampling.interval-seconds:10}") double sampleIntervalSeconds,
-            @Value("${video.gameplay-segments.maximum-gap-seconds:30}") double maximumGapSeconds,
-            @Value("${video.gameplay-segments.minimum-duration-seconds:30}") double minimumDurationSeconds,
-            @Value("${video.gameplay-segments.minimum-gameplay-frames:3}") int minimumGameplayFrames) {
-        validateConfiguration(
-                sampleIntervalSeconds, maximumGapSeconds, minimumDurationSeconds, minimumGameplayFrames);
+            @Value("${video.screen-sampling.interval-seconds:10}") double sampleIntervalSeconds) {
+        if (!Double.isFinite(sampleIntervalSeconds) || sampleIntervalSeconds <= 0) {
+            throw new IllegalArgumentException("Gameplay sample interval must be greater than zero");
+        }
         this.objectMapper = objectMapper;
         this.jobsDirectory = Path.of(jobsPath).toAbsolutePath().normalize();
         this.sampleIntervalSeconds = sampleIntervalSeconds;
-        this.maximumGapSeconds = maximumGapSeconds;
-        this.minimumDurationSeconds = minimumDurationSeconds;
-        this.minimumGameplayFrames = minimumGameplayFrames;
     }
 
     @Override
@@ -53,14 +45,15 @@ public class GameplaySegmentFacadeImpl implements GameplaySegmentFacade {
         Path jobDirectory = resolveJobDirectory(jobId);
         Path workingDirectory = resolveWorkingDirectory(jobDirectory);
         ScreenDetectionResult detections = readScreenDetection(workingDirectory);
+        double recordingDuration = readRecordingDuration(jobDirectory);
 
         List<ScreenFrameClassification> timeline = detections.frames().stream()
                 .peek(this::validateClassification)
-                .sorted(Comparator.comparingDouble(ScreenFrameClassification::timestampSeconds)
-                        .thenComparing(ScreenFrameClassification::fileName))
+                .sorted(java.util.Comparator.comparingDouble(ScreenFrameClassification::timestampSeconds))
                 .toList();
+        validateTimeline(timeline, recordingDuration);
         List<Double> gameplayTimestamps = uniqueGameplayTimestamps(timeline);
-        List<GameplaySegment> segments = buildSegments(timeline);
+        List<GameplaySegment> segments = buildSegments(timeline, recordingDuration);
         int includedGameplayFrames = segments.stream()
                 .mapToInt(GameplaySegment::detectedGameplayFrames)
                 .sum();
@@ -68,14 +61,13 @@ public class GameplaySegmentFacadeImpl implements GameplaySegmentFacade {
                 jobId,
                 timeline.size(),
                 gameplayTimestamps.size(),
-                gameplayTimestamps.size() - includedGameplayFrames,
+                0,
                 List.copyOf(segments));
 
         saveResult(workingDirectory, result);
         log.info("Detected {} gameplay segments for job {} from {} gameplay classifications; "
-                        + "ignored {} isolated/short detections",
-                segments.size(), jobId, gameplayTimestamps.size(),
-                gameplayTimestamps.size() - includedGameplayFrames);
+                        + "ignored {} gameplay classifications",
+                segments.size(), jobId, gameplayTimestamps.size(), 0);
         return result;
     }
 
@@ -95,58 +87,77 @@ public class GameplaySegmentFacadeImpl implements GameplaySegmentFacade {
         return timestamps;
     }
 
-    private List<GameplaySegment> buildSegments(List<ScreenFrameClassification> timeline) {
+    private List<GameplaySegment> buildSegments(
+            List<ScreenFrameClassification> timeline, double recordingDuration) {
         List<GameplaySegment> segments = new ArrayList<>();
-        Double start = null;
-        double last = 0;
+        double start = -1;
+        double end = -1;
         int gameplayFrames = 0;
-        for (ScreenFrameClassification frame : timeline) {
+        for (int index = 0; index < timeline.size(); index++) {
+            ScreenFrameClassification frame = timeline.get(index);
             double timestamp = frame.timestampSeconds();
-            if (frame.classification() != ScreenFrameClassification.Classification.CHESS_GAME) {
-                if (start != null) {
-                    addIfMeaningful(segments, start, last, gameplayFrames, timestamp);
-                    start = null;
-                    gameplayFrames = 0;
-                }
+            if (frame.classification() != ScreenFrameClassification.Classification.CHESS_GAME
+                    || timestamp >= recordingDuration) {
                 continue;
             }
-            if (start == null) {
-                start = timestamp;
-                last = timestamp;
-                gameplayFrames = 1;
-            } else if (timestamp - last <= maximumGapSeconds) {
-                last = timestamp;
+
+            double intervalEnd = Math.min(recordingDuration, timestamp + sampleIntervalSeconds);
+            if (index + 1 < timeline.size()) {
+                intervalEnd = Math.min(intervalEnd, timeline.get(index + 1).timestampSeconds());
+            }
+            if (intervalEnd <= timestamp) {
+                continue;
+            }
+            if (start >= 0 && Math.abs(end - timestamp) < 0.000001) {
+                end = intervalEnd;
                 gameplayFrames++;
             } else {
-                addIfMeaningful(segments, start, last, gameplayFrames, Double.POSITIVE_INFINITY);
+                addSegment(segments, start, end, gameplayFrames);
                 start = timestamp;
-                last = timestamp;
+                end = intervalEnd;
                 gameplayFrames = 1;
             }
         }
-        if (start != null) {
-            addIfMeaningful(segments, start, last, gameplayFrames, Double.POSITIVE_INFINITY);
-        }
+        addSegment(segments, start, end, gameplayFrames);
         return segments;
     }
 
-    private void addIfMeaningful(
-            List<GameplaySegment> segments,
-            double start,
-            double last,
-            int gameplayFrames,
-            double endLimit) {
-        double end = Math.min(last + sampleIntervalSeconds, endLimit);
-        double duration = end - start;
-        if (gameplayFrames < minimumGameplayFrames || duration < minimumDurationSeconds) {
+    private void addSegment(List<GameplaySegment> segments, double start, double end, int gameplayFrames) {
+        if (start < 0 || end <= start || gameplayFrames == 0) {
             return;
         }
+        double duration = end - start;
         segments.add(new GameplaySegment(
                 segments.size() + 1,
                 start,
                 end,
                 duration,
                 gameplayFrames));
+    }
+
+    private void validateTimeline(List<ScreenFrameClassification> timeline, double recordingDuration) {
+        double previousTimestamp = -1;
+        for (ScreenFrameClassification frame : timeline) {
+            if (frame.timestampSeconds() <= previousTimestamp || frame.timestampSeconds() >= recordingDuration) {
+                throw new IllegalArgumentException("Screen-detection timeline contains duplicate or out-of-range times");
+            }
+            previousTimestamp = frame.timestampSeconds();
+        }
+    }
+
+    private double readRecordingDuration(Path jobDirectory) throws IOException {
+        Path metadataFile = jobDirectory.resolve("metadata.json");
+        if (!Files.isRegularFile(metadataFile, LinkOption.NOFOLLOW_LINKS)
+                || Files.isSymbolicLink(metadataFile)) {
+            throw new IOException("Video job metadata was not found");
+        }
+        VideoJobMetadata metadata = objectMapper.readValue(metadataFile.toFile(), VideoJobMetadata.class);
+        if (metadata == null || metadata.videoMetadata() == null
+                || !Double.isFinite(metadata.videoMetadata().getDurationSeconds())
+                || metadata.videoMetadata().getDurationSeconds() <= 0) {
+            throw new IOException("Video job metadata does not contain a valid recording duration");
+        }
+        return metadata.videoMetadata().getDurationSeconds();
     }
 
     private void validateClassification(ScreenFrameClassification frame) {
@@ -222,22 +233,4 @@ public class GameplaySegmentFacadeImpl implements GameplaySegmentFacade {
         }
     }
 
-    private void validateConfiguration(
-            double sampleInterval,
-            double maximumGap,
-            double minimumDuration,
-            int minimumFrames) {
-        if (!Double.isFinite(sampleInterval) || sampleInterval <= 0) {
-            throw new IllegalArgumentException("Gameplay sample interval must be greater than zero");
-        }
-        if (!Double.isFinite(maximumGap) || maximumGap < sampleInterval) {
-            throw new IllegalArgumentException("Gameplay maximum gap must be at least one sample interval");
-        }
-        if (!Double.isFinite(minimumDuration) || minimumDuration <= 0) {
-            throw new IllegalArgumentException("Gameplay minimum duration must be greater than zero");
-        }
-        if (minimumFrames < 2) {
-            throw new IllegalArgumentException("At least two gameplay frames are required per segment");
-        }
-    }
 }
