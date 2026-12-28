@@ -60,7 +60,7 @@ public class GameplaySegmentFacadeImpl implements GameplaySegmentFacade {
                         .thenComparing(ScreenFrameClassification::fileName))
                 .toList();
         List<Double> gameplayTimestamps = uniqueGameplayTimestamps(timeline);
-        List<GameplaySegment> segments = buildSegments(gameplayTimestamps);
+        List<GameplaySegment> segments = buildSegments(timeline);
         int includedGameplayFrames = segments.stream()
                 .mapToInt(GameplaySegment::detectedGameplayFrames)
                 .sum();
@@ -95,35 +95,51 @@ public class GameplaySegmentFacadeImpl implements GameplaySegmentFacade {
         return timestamps;
     }
 
-    private List<GameplaySegment> buildSegments(List<Double> timestamps) {
+    private List<GameplaySegment> buildSegments(List<ScreenFrameClassification> timeline) {
         List<GameplaySegment> segments = new ArrayList<>();
-        if (timestamps.isEmpty()) {
-            return segments;
-        }
-
-        double start = timestamps.getFirst();
-        double last = start;
-        int gameplayFrames = 1;
-        for (int index = 1; index < timestamps.size(); index++) {
-            double timestamp = timestamps.get(index);
-            if (timestamp - last <= maximumGapSeconds) {
-                last = timestamp;
-                gameplayFrames++;
+        Double start = null;
+        double last = 0;
+        int gameplayFrames = 0;
+        for (ScreenFrameClassification frame : timeline) {
+            double timestamp = frame.timestampSeconds();
+            if (frame.classification() == ScreenFrameClassification.Classification.UNCERTAIN) {
+                if (start != null) {
+                    addIfMeaningful(segments, start, last, gameplayFrames, timestamp);
+                    start = null;
+                    gameplayFrames = 0;
+                }
                 continue;
             }
-
-            addIfMeaningful(segments, start, last, gameplayFrames);
-            start = timestamp;
-            last = timestamp;
-            gameplayFrames = 1;
+            if (frame.classification() != ScreenFrameClassification.Classification.CHESS_GAME) {
+                continue;
+            }
+            if (start == null) {
+                start = timestamp;
+                last = timestamp;
+                gameplayFrames = 1;
+            } else if (timestamp - last <= maximumGapSeconds) {
+                last = timestamp;
+                gameplayFrames++;
+            } else {
+                addIfMeaningful(segments, start, last, gameplayFrames, Double.POSITIVE_INFINITY);
+                start = timestamp;
+                last = timestamp;
+                gameplayFrames = 1;
+            }
         }
-        addIfMeaningful(segments, start, last, gameplayFrames);
+        if (start != null) {
+            addIfMeaningful(segments, start, last, gameplayFrames, Double.POSITIVE_INFINITY);
+        }
         return segments;
     }
 
     private void addIfMeaningful(
-            List<GameplaySegment> segments, double start, double last, int gameplayFrames) {
-        double end = last + sampleIntervalSeconds;
+            List<GameplaySegment> segments,
+            double start,
+            double last,
+            int gameplayFrames,
+            double endLimit) {
+        double end = Math.min(last + sampleIntervalSeconds, endLimit);
         double duration = end - start;
         if (gameplayFrames < minimumGameplayFrames || duration < minimumDurationSeconds) {
             return;

@@ -57,3 +57,9 @@
 - Excluded time ranges classified as `OTHER_SCREEN`, and updated the response and manifest to describe the single output file, its duration, and included gameplay-segment count.
 - Return an explicit `NO_GAMEPLAY_SEGMENTS` or `NO_GAMEPLAY_CONTENT` status without invoking FFmpeg when no content remains; temporary output files are cleaned after success or failure.
 - Re-encode source audio for the single-pass concat filter; retain the existing H.264 ultrafast/CRF 23 video settings and faststart output.
+
+## 2026-12-28 - Targeted screen timeline refinement
+
+- Kept the initial 10-second screen-sampling stage unchanged and added configurable targeted re-sampling around uncertain frames and `CHESS_GAME`/`OTHER_SCREEN` transitions.
+- Classify refined frames through the existing OpenCV-first, Ollama-only-for-uncertain flow, merge them by timestamp into `working/screen-detection.json`, and log additional frame counts and classifications.
+- Gameplay segment detection now terminates confirmed gameplay runs at uncertain classifications; cleaned-video trimming excludes both uncertain and `OTHER_SCREEN` intervals using the refined timeline.

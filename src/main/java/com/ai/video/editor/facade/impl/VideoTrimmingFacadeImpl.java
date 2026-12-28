@@ -82,7 +82,7 @@ public class VideoTrimmingFacadeImpl implements VideoTrimmingFacade {
             }
 
             ScreenDetectionResult detections = readScreenDetection(workingDirectory, jobId);
-            List<TimeRange> otherScreenRanges = getOtherScreenRanges(detections, recordingDuration);
+            List<TimeRange> excludedRanges = getExcludedScreenRanges(detections, recordingDuration);
             List<TimeRange> ranges = new ArrayList<>(segments.segments().size());
             double totalDuration = 0;
             for (int index = 0; index < segments.segments().size(); index++) {
@@ -94,8 +94,8 @@ public class VideoTrimmingFacadeImpl implements VideoTrimmingFacade {
                 if (!Double.isFinite(start) || !Double.isFinite(end) || end <= start) {
                     throw new IOException("Gameplay segment has an invalid padded time range");
                 }
-                for (TimeRange range : subtractOtherScreenRanges(
-                        new TimeRange(start, end), otherScreenRanges)) {
+                for (TimeRange range : subtractExcludedRanges(
+                        new TimeRange(start, end), excludedRanges)) {
                     if (!ranges.isEmpty() && range.startSeconds() < ranges.getLast().endSeconds()) {
                         throw new IOException("Gameplay segments must be chronological and non-overlapping");
                     }
@@ -315,17 +315,33 @@ public class VideoTrimmingFacadeImpl implements VideoTrimmingFacade {
         return result;
     }
 
-    private List<TimeRange> getOtherScreenRanges(
+    private List<TimeRange> getExcludedScreenRanges(
             ScreenDetectionResult detections, double recordingDuration) throws IOException {
+        List<ScreenFrameClassification> timeline = new ArrayList<>(detections.frames());
+        if (timeline.stream().anyMatch(java.util.Objects::isNull)) {
+            throw new IOException("Screen-detection results contain an invalid frame");
+        }
+        timeline.sort(java.util.Comparator.comparingDouble(ScreenFrameClassification::timestampSeconds));
         List<TimeRange> ranges = new ArrayList<>();
-        for (ScreenFrameClassification frame : detections.frames()) {
-            if (frame == null || frame.classification() == null
-                    || !Double.isFinite(frame.timestampSeconds()) || frame.timestampSeconds() < 0) {
+        double previousTimestamp = -1;
+        for (int index = 0; index < timeline.size(); index++) {
+            ScreenFrameClassification frame = timeline.get(index);
+            if (frame.classification() == null
+                    || !Double.isFinite(frame.timestampSeconds())
+                    || frame.timestampSeconds() < 0
+                    || frame.timestampSeconds() <= previousTimestamp) {
                 throw new IOException("Screen-detection results contain an invalid frame");
             }
-            if (frame.classification() == ScreenFrameClassification.Classification.OTHER_SCREEN
+            previousTimestamp = frame.timestampSeconds();
+            if ((frame.classification() == ScreenFrameClassification.Classification.OTHER_SCREEN
+                    || frame.classification() == ScreenFrameClassification.Classification.UNCERTAIN)
                     && frame.timestampSeconds() < recordingDuration) {
-                double end = Math.min(recordingDuration, frame.timestampSeconds() + sampleIntervalSeconds);
+                double intervalEnd = index + 1 < timeline.size()
+                        ? timeline.get(index + 1).timestampSeconds()
+                        : frame.timestampSeconds() + sampleIntervalSeconds;
+                double end = Math.min(
+                        recordingDuration,
+                        Math.min(frame.timestampSeconds() + sampleIntervalSeconds, intervalEnd));
                 ranges.add(new TimeRange(frame.timestampSeconds(), end));
             }
         }
@@ -333,7 +349,7 @@ public class VideoTrimmingFacadeImpl implements VideoTrimmingFacade {
         return ranges;
     }
 
-    private List<TimeRange> subtractOtherScreenRanges(
+    private List<TimeRange> subtractExcludedRanges(
             TimeRange gameplayRange, List<TimeRange> otherScreenRanges) {
         List<TimeRange> remaining = new ArrayList<>();
         double cursor = gameplayRange.startSeconds();
