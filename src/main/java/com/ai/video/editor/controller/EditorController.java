@@ -8,12 +8,14 @@ import com.ai.video.editor.dto.ScreenDetectionResult;
 import com.ai.video.editor.dto.ScreenSamplingResult;
 import com.ai.video.editor.dto.VideoJobRequest;
 import com.ai.video.editor.dto.VideoJobResponse;
+import com.ai.video.editor.dto.VideoTrimmingResult;
 import com.ai.video.editor.facade.FrameExtractionFacade;
 import com.ai.video.editor.facade.GameplaySegmentFacade;
 import com.ai.video.editor.facade.RecordingDiscoveryFacade;
 import com.ai.video.editor.facade.ScreenDetectionFacade;
 import com.ai.video.editor.facade.ScreenSamplingFacade;
 import com.ai.video.editor.facade.VideoJobFacade;
+import com.ai.video.editor.facade.VideoTrimmingFacade;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -37,6 +39,7 @@ public class EditorController {
     private ScreenSamplingFacade screenSamplingFacade;
     private ScreenDetectionFacade screenDetectionFacade;
     private GameplaySegmentFacade gameplaySegmentFacade;
+    private VideoTrimmingFacade videoTrimmingFacade;
 
     @Autowired
     public EditorController(
@@ -45,13 +48,15 @@ public class EditorController {
             FrameExtractionFacade frameExtractionFacade,
             ScreenSamplingFacade screenSamplingFacade,
             ScreenDetectionFacade screenDetectionFacade,
-            GameplaySegmentFacade gameplaySegmentFacade) {
+            GameplaySegmentFacade gameplaySegmentFacade,
+            VideoTrimmingFacade videoTrimmingFacade) {
         this.videoJobFacade = videoJobFacade;
         this.recordingDiscoveryFacade = recordingDiscoveryFacade;
         this.frameExtractionFacade = frameExtractionFacade;
         this.screenSamplingFacade = screenSamplingFacade;
         this.screenDetectionFacade = screenDetectionFacade;
         this.gameplaySegmentFacade = gameplaySegmentFacade;
+        this.videoTrimmingFacade = videoTrimmingFacade;
     }
 
     public EditorController() {
@@ -79,6 +84,10 @@ public class EditorController {
 
     public void setGameplaySegmentFacade(GameplaySegmentFacade gameplaySegmentFacade) {
         this.gameplaySegmentFacade = gameplaySegmentFacade;
+    }
+
+    public void setVideoTrimmingFacade(VideoTrimmingFacade videoTrimmingFacade) {
+        this.videoTrimmingFacade = videoTrimmingFacade;
     }
 
     @GetMapping("/api/recordings")
@@ -168,6 +177,23 @@ public class EditorController {
             log.warn("Gameplay segment detection failed for video job {}", jobId, exception);
             throw new ResponseStatusException(
                     HttpStatus.UNPROCESSABLE_ENTITY, "Gameplay segment detection failed for this video job",
+                    exception);
+        }
+    }
+
+    @PostMapping("/api/video-jobs/{jobId}/trim-gameplay-segments")
+    public ResponseEntity<VideoTrimmingResult> trimGameplaySegments(@PathVariable String jobId) {
+        if (jobId == null || !jobId.matches("[A-Za-z0-9][A-Za-z0-9._-]*")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A valid jobId is required");
+        }
+        try {
+            return ResponseEntity.ok(videoTrimmingFacade.trimGameplaySegments(jobId));
+        } catch (IllegalArgumentException exception) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, exception.getMessage(), exception);
+        } catch (IOException exception) {
+            log.warn("Gameplay segment trimming failed for video job {}", jobId, exception);
+            throw new ResponseStatusException(
+                    HttpStatus.UNPROCESSABLE_ENTITY, "Gameplay segment trimming failed for this video job",
                     exception);
         }
     }

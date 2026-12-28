@@ -33,3 +33,9 @@
 
 - Added configurable gameplay-segment detection from the saved screen timeline, merging short classification gaps, filtering isolated/short detections, and saving results to `working/gameplay-segments.json`.
 - Added `POST /api/video-jobs/{jobId}/gameplay-segments` to return the detected gameplay intervals.
+
+## 2026-12-28 - Automatic gameplay segment trimming
+
+- Added FFmpeg-backed trimming of detected gameplay segments from the job's selected original recording, with configurable before/after padding and the existing FFmpeg path/timeout settings.
+- Saved encoded clips and a JSON manifest with each clip's filename and actual padded time range under `working/trimmed-segments/`; the source recording is read-only.
+- Added `POST /api/video-jobs/{jobId}/trim-gameplay-segments`. No merging, subtitles, or final rendering is performed.
