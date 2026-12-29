@@ -104,3 +104,8 @@
 - Added configurable six-second pre-moment and eight-second post-moment context, merged overlapping/adjacent ranges, and concatenated selected clips in chronological order with their original audio.
 - Saves the selected-moment video and a clip manifest under `working/important-moments/`; rebases PGN move timestamps and commentary cues onto the resulting montage while retaining the existing intro/outro and vertical rendering.
 - Empty, invalid, or unusable important-moment data now fails processing explicitly instead of producing an arbitrary-duration clip. The existing final 15-second tail trim remains applied to the eligible source duration.
+
+## 2026-12-29 — Preserve Endgame Highlights and Commentary Timing
+- Important-moment selection now uses the full cleaned gameplay duration, including endgame and checkmate moments; the global 15-second tail trim setting was removed from rendering.
+- Move and commentary timestamps now use their exact concatenated montage positions without shifting or scaling around intro/outro subtitle overlays.
+- Added explicit high priority for `BRILLIANT` and related mate classifications, with a non-zero baseline for other important-moment classifications so valid moments are not accidentally relegated to lowest priority.

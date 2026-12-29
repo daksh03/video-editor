@@ -46,7 +46,6 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
     private final String ffmpegPath;
     private final long ffmpegTimeoutMs;
     private final double maximumDurationSeconds;
-    private final double tailTrimSeconds;
     private final double momentContextBeforeSeconds;
     private final double momentContextAfterSeconds;
 
@@ -56,7 +55,6 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
             @Value("${video.ffmpeg.path:ffmpeg}") String ffmpegPath,
             @Value("${video.rendering.ffmpeg-timeout-ms:900000}") long ffmpegTimeoutMs,
             @Value("${video.rendering.maximum-duration-seconds:180}") double maximumDurationSeconds,
-            @Value("${video.rendering.tail-trim-seconds:15}") double tailTrimSeconds,
             @Value("${video.rendering.important-moments.context-before-seconds:6}")
             double momentContextBeforeSeconds,
             @Value("${video.rendering.important-moments.context-after-seconds:8}")
@@ -67,9 +65,6 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
         if (!Double.isFinite(maximumDurationSeconds)
                 || maximumDurationSeconds <= 0 || maximumDurationSeconds > 180) {
             throw new IllegalArgumentException("YouTube Short maximum duration must be in (0, 180] seconds");
-        }
-        if (!Double.isFinite(tailTrimSeconds) || tailTrimSeconds < 0) {
-            throw new IllegalArgumentException("Final gameplay tail trim must be finite and non-negative");
         }
         if (!Double.isFinite(momentContextBeforeSeconds) || momentContextBeforeSeconds < 0
                 || !Double.isFinite(momentContextAfterSeconds) || momentContextAfterSeconds < 0
@@ -83,7 +78,6 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
         this.ffmpegPath = ffmpegPath;
         this.ffmpegTimeoutMs = ffmpegTimeoutMs;
         this.maximumDurationSeconds = maximumDurationSeconds;
-        this.tailTrimSeconds = tailTrimSeconds;
         this.momentContextBeforeSeconds = momentContextBeforeSeconds;
         this.momentContextAfterSeconds = momentContextAfterSeconds;
     }
@@ -122,11 +116,9 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
 
         CommentaryData commentary = chessResponse.getCommentary();
         double cleanedDurationSeconds = trimmingResult.durationSeconds();
-        double sourceDurationSeconds = cleanedDurationSeconds > tailTrimSeconds
-                ? cleanedDurationSeconds - tailTrimSeconds
-                : cleanedDurationSeconds;
+        double sourceDurationSeconds = cleanedDurationSeconds;
         if (!Double.isFinite(sourceDurationSeconds) || sourceDurationSeconds <= 0) {
-            throw new IOException("No gameplay duration remains after the configured tail trim");
+            throw new IOException("Cleaned gameplay video has an invalid duration");
         }
         List<MoveTimestamp> estimatedMoveTimestamps = estimateMoveTimestamps(moves, cleanedDurationSeconds);
         List<ClipRange> selectedRanges =
@@ -315,14 +307,16 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
         String classification = moment.getClassification() == null
                 ? "" : moment.getClassification().toUpperCase(Locale.ROOT);
         return switch (classification) {
-            case "CHECKMATE" -> 7;
-            case "MISSED_MATE_ESCAPE" -> 6;
-            case "MISSED_MATE" -> 5;
-            case "BLUNDER" -> 4;
-            case "MISTAKE" -> 3;
-            case "FORCED_MATE" -> 2;
-            case "INACCURACY" -> 1;
-            default -> 0;
+            case "CHECKMATE" -> 100;
+            case "BRILLIANT" -> 95;
+            case "MATE" -> 92;
+            case "MISSED_MATE_ESCAPE" -> 90;
+            case "MISSED_MATE" -> 85;
+            case "FORCED_MATE" -> 80;
+            case "BLUNDER" -> 75;
+            case "MISTAKE" -> 65;
+            case "INACCURACY" -> 55;
+            default -> 50;
         };
     }
 
@@ -521,13 +515,6 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
         if (!Double.isFinite(outputDurationSeconds) || outputDurationSeconds <= 0) {
             throw new IOException("Selected important-moment video has an invalid duration");
         }
-        boolean hasIntro = commentary != null && isPresent(commentary.getIntro());
-        boolean hasOutro = commentary != null && isPresent(commentary.getOutro());
-        double introDuration = hasIntro ? Math.min(5, outputDurationSeconds * 0.12) : 0;
-        double outroDuration = hasOutro ? Math.min(5, outputDurationSeconds * 0.12) : 0;
-        double contentStart = introDuration;
-        double contentDuration = Math.max(0, outputDurationSeconds - introDuration - outroDuration);
-
         List<MoveTimestamp> timestamps = new ArrayList<>();
         for (MoveTimestamp move : estimatedMoveTimestamps) {
             for (OutputClipRange outputRange : outputRanges) {
@@ -537,10 +524,8 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
                         && sourceTimestamp < sourceRange.endSeconds()) {
                     double outputTimestamp = outputRange.outputStartSeconds()
                             + sourceTimestamp - sourceRange.startSeconds();
-                    double timestamp = contentStart
-                            + contentDuration * outputTimestamp / outputDurationSeconds;
                     timestamps.add(new MoveTimestamp(
-                            move.ply(), move.san(), timestamp, move.timestampSource()));
+                            move.ply(), move.san(), outputTimestamp, move.timestampSource()));
                     break;
                 }
             }
