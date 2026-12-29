@@ -90,3 +90,8 @@
 - Final rendering now uses a configurable maximum duration capped at YouTube Shorts' 180-second limit, taking the closing portion of longer cleaned games so the finish remains visible.
 - PGN ply estimates and their commentary cues are translated to the selected final clip timeline; the intro/outro are limited to five seconds each.
 - Added a per-job pipeline lock and recovery from stale `PROCESSING` status after an interrupted render.
+
+## 2026-12-29 — Refine Final Short Styling and Tail Trim
+- Moved the shared ASS subtitle style to top-centre with a 190-pixel top margin and updated it to bold 56-pixel Avenir Next Demi Bold, white text, dark outline, and subtle shadow.
+- Final rendering now keeps the cleaned video's beginning and excludes the configured final 15 seconds before applying the existing 180-second maximum. For cleaned videos no longer than the tail-trim setting, the full available duration is retained to avoid a zero/negative render length.
+- Move timestamps and all subtitle cues are bounded to the resulting final clip duration.

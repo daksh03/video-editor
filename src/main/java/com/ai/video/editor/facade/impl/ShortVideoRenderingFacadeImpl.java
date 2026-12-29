@@ -42,13 +42,15 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
     private final String ffmpegPath;
     private final long ffmpegTimeoutMs;
     private final double maximumDurationSeconds;
+    private final double tailTrimSeconds;
 
     public ShortVideoRenderingFacadeImpl(
             ObjectMapper objectMapper,
             @Value("${video.jobs.directory:jobs}") String jobsPath,
             @Value("${video.ffmpeg.path:ffmpeg}") String ffmpegPath,
             @Value("${video.rendering.ffmpeg-timeout-ms:900000}") long ffmpegTimeoutMs,
-            @Value("${video.rendering.maximum-duration-seconds:180}") double maximumDurationSeconds) {
+            @Value("${video.rendering.maximum-duration-seconds:180}") double maximumDurationSeconds,
+            @Value("${video.rendering.tail-trim-seconds:15}") double tailTrimSeconds) {
         if (ffmpegTimeoutMs <= 0) {
             throw new IllegalArgumentException("Video-rendering ffmpeg timeout must be greater than zero");
         }
@@ -56,11 +58,15 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
                 || maximumDurationSeconds <= 0 || maximumDurationSeconds > 180) {
             throw new IllegalArgumentException("YouTube Short maximum duration must be in (0, 180] seconds");
         }
+        if (!Double.isFinite(tailTrimSeconds) || tailTrimSeconds < 0) {
+            throw new IllegalArgumentException("Final gameplay tail trim must be finite and non-negative");
+        }
         this.objectMapper = objectMapper;
         this.jobsDirectory = Path.of(jobsPath).toAbsolutePath().normalize();
         this.ffmpegPath = ffmpegPath;
         this.ffmpegTimeoutMs = ffmpegTimeoutMs;
         this.maximumDurationSeconds = maximumDurationSeconds;
+        this.tailTrimSeconds = tailTrimSeconds;
     }
 
     @Override
@@ -93,8 +99,14 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
 
         CommentaryData commentary = chessResponse.getCommentary();
         double cleanedDurationSeconds = trimmingResult.durationSeconds();
-        double clipStartSeconds = Math.max(0, cleanedDurationSeconds - maximumDurationSeconds);
-        double outputDurationSeconds = cleanedDurationSeconds - clipStartSeconds;
+        double durationAfterTailTrim = cleanedDurationSeconds > tailTrimSeconds
+                ? cleanedDurationSeconds - tailTrimSeconds
+                : cleanedDurationSeconds;
+        double clipStartSeconds = 0;
+        double outputDurationSeconds = Math.min(maximumDurationSeconds, durationAfterTailTrim);
+        if (!Double.isFinite(outputDurationSeconds) || outputDurationSeconds <= 0) {
+            throw new IOException("Final video duration is invalid after tail trimming");
+        }
         List<MoveTimestamp> moveTimestamps = synchronizeMoves(
                 moves, commentary, cleanedDurationSeconds, clipStartSeconds, outputDurationSeconds);
         int commentaryCueCount = writeSubtitles(
@@ -213,7 +225,8 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
             PgnMove move = moves.get(index);
             double cleanedTimestamp = cleanedDurationSeconds
                     * ((index + 1.0) / (moves.size() + 1.0));
-            if (cleanedTimestamp < clipStartSeconds || cleanedTimestamp >= cleanedDurationSeconds) {
+            if (cleanedTimestamp < clipStartSeconds
+                    || cleanedTimestamp >= clipStartSeconds + outputDurationSeconds) {
                 continue;
             }
             double clipProgress = (cleanedTimestamp - clipStartSeconds) / outputDurationSeconds;
@@ -241,9 +254,9 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
             List<MoveTimestamp> moveTimestamps,
             double durationSeconds) throws IOException {
         double introDuration = commentary != null && isPresent(commentary.getIntro())
-                    ? Math.min(5, durationSeconds * 0.12) : 0;
+                ? Math.min(5, durationSeconds * 0.12) : 0;
         double outroDuration = commentary != null && isPresent(commentary.getOutro())
-                    ? Math.min(5, durationSeconds * 0.12) : 0;
+                ? Math.min(5, durationSeconds * 0.12) : 0;
         double outroStart = durationSeconds - outroDuration;
         Map<Integer, MoveTimestamp> movesByPly = new LinkedHashMap<>();
         moveTimestamps.forEach(move -> movesByPly.put(move.ply(), move));
@@ -260,8 +273,8 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
                 .append("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, ")
                 .append("Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, ")
                 .append("Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
-                .append("Style: Default,Arial,46,&H00FFFFFF,&H000000FF,&H00101010,&H90000000,")
-                .append("0,0,0,0,100,100,0,0,1,3,1,2,70,70,125,1\n\n")
+                .append("Style: Default,Avenir Next Demi Bold,56,&H00FFFFFF,&H000000FF,&H00101010,&H60000000,")
+                .append("-1,0,0,0,100,100,0,0,1,3,1.5,8,70,70,190,1\n\n")
                 .append("[Events]\n")
                 .append("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
 
