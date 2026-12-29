@@ -95,3 +95,12 @@
 - Moved the shared ASS subtitle style to top-centre with a 190-pixel top margin and updated it to bold 56-pixel Avenir Next Demi Bold, white text, dark outline, and subtle shadow.
 - Final rendering now keeps the cleaned video's beginning and excludes the configured final 15 seconds before applying the existing 180-second maximum. For cleaned videos no longer than the tail-trim setting, the full available duration is retained to avoid a zero/negative render length.
 - Move timestamps and all subtitle cues are bounded to the resulting final clip duration.
+
+## 2026-12-29 — Allow Reprocessing Completed Video Jobs
+- `VideoPipelineFacadeImpl.processLocked()` now accepts `READY_FOR_REVIEW` jobs for reprocessing while retaining the existing recording association and saved screen-detection results. It continues to update status through `PROCESSING` to `READY_FOR_REVIEW` on success and uses the existing failure handling.
+
+## 2026-12-29 — Select Important-Moment Highlights
+- Final rendering now requires the existing Chess Agent `analysis.importantMoments` data, estimates each moment's source timestamp from the corresponding PGN ply, and selects clips by moment priority within the configured maximum duration.
+- Added configurable six-second pre-moment and eight-second post-moment context, merged overlapping/adjacent ranges, and concatenated selected clips in chronological order with their original audio.
+- Saves the selected-moment video and a clip manifest under `working/important-moments/`; rebases PGN move timestamps and commentary cues onto the resulting montage while retaining the existing intro/outro and vertical rendering.
+- Empty, invalid, or unusable important-moment data now fails processing explicitly instead of producing an arbitrary-duration clip. The existing final 15-second tail trim remains applied to the eligible source duration.

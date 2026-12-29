@@ -79,7 +79,8 @@ public class VideoPipelineFacadeImpl implements VideoPipelineFacade {
         VideoJobStatus currentStatus = readStatus(jobDirectory);
         if (currentStatus != VideoJobStatus.RECORDING_SELECTED
                 && currentStatus != VideoJobStatus.FAILED
-                && currentStatus != VideoJobStatus.PROCESSING) {
+                && currentStatus != VideoJobStatus.PROCESSING
+                && currentStatus != VideoJobStatus.READY_FOR_REVIEW) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT, "Select a recording before starting video processing");
         }

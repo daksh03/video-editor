@@ -4,8 +4,10 @@ import com.ai.video.editor.dto.ChessAgentResponse;
 import com.ai.video.editor.dto.ChessAnalysis;
 import com.ai.video.editor.dto.CommentaryData;
 import com.ai.video.editor.dto.CommentaryItem;
+import com.ai.video.editor.dto.ImportantMoment;
 import com.ai.video.editor.dto.MoveTimestamp;
 import com.ai.video.editor.dto.ShortVideoRenderResult;
+import com.ai.video.editor.dto.VideoJobMetadata;
 import com.ai.video.editor.dto.VideoJobRequest;
 import com.ai.video.editor.dto.VideoTrimmingResult;
 import com.ai.video.editor.facade.ShortVideoRenderingFacade;
@@ -22,10 +24,12 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
@@ -43,6 +47,8 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
     private final long ffmpegTimeoutMs;
     private final double maximumDurationSeconds;
     private final double tailTrimSeconds;
+    private final double momentContextBeforeSeconds;
+    private final double momentContextAfterSeconds;
 
     public ShortVideoRenderingFacadeImpl(
             ObjectMapper objectMapper,
@@ -50,7 +56,11 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
             @Value("${video.ffmpeg.path:ffmpeg}") String ffmpegPath,
             @Value("${video.rendering.ffmpeg-timeout-ms:900000}") long ffmpegTimeoutMs,
             @Value("${video.rendering.maximum-duration-seconds:180}") double maximumDurationSeconds,
-            @Value("${video.rendering.tail-trim-seconds:15}") double tailTrimSeconds) {
+            @Value("${video.rendering.tail-trim-seconds:15}") double tailTrimSeconds,
+            @Value("${video.rendering.important-moments.context-before-seconds:6}")
+            double momentContextBeforeSeconds,
+            @Value("${video.rendering.important-moments.context-after-seconds:8}")
+            double momentContextAfterSeconds) {
         if (ffmpegTimeoutMs <= 0) {
             throw new IllegalArgumentException("Video-rendering ffmpeg timeout must be greater than zero");
         }
@@ -61,12 +71,21 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
         if (!Double.isFinite(tailTrimSeconds) || tailTrimSeconds < 0) {
             throw new IllegalArgumentException("Final gameplay tail trim must be finite and non-negative");
         }
+        if (!Double.isFinite(momentContextBeforeSeconds) || momentContextBeforeSeconds < 0
+                || !Double.isFinite(momentContextAfterSeconds) || momentContextAfterSeconds < 0
+                || momentContextBeforeSeconds + momentContextAfterSeconds <= 0
+                || momentContextBeforeSeconds + momentContextAfterSeconds > maximumDurationSeconds) {
+            throw new IllegalArgumentException(
+                    "Important-moment context must be non-negative, non-zero, and fit within the maximum duration");
+        }
         this.objectMapper = objectMapper;
         this.jobsDirectory = Path.of(jobsPath).toAbsolutePath().normalize();
         this.ffmpegPath = ffmpegPath;
         this.ffmpegTimeoutMs = ffmpegTimeoutMs;
         this.maximumDurationSeconds = maximumDurationSeconds;
         this.tailTrimSeconds = tailTrimSeconds;
+        this.momentContextBeforeSeconds = momentContextBeforeSeconds;
+        this.momentContextAfterSeconds = momentContextAfterSeconds;
     }
 
     @Override
@@ -96,26 +115,40 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
             throw new IOException("Chess Agent response does not contain a PGN");
         }
         List<PgnMove> moves = parsePgnMoves(analysis.getPgn());
+        List<ImportantMoment> importantMoments = analysis.getImportantMoments();
+        if (importantMoments == null || importantMoments.isEmpty()) {
+            throw new IOException("Chess Agent analysis does not contain importantMoments; cannot select highlight clips");
+        }
 
         CommentaryData commentary = chessResponse.getCommentary();
         double cleanedDurationSeconds = trimmingResult.durationSeconds();
-        double durationAfterTailTrim = cleanedDurationSeconds > tailTrimSeconds
+        double sourceDurationSeconds = cleanedDurationSeconds > tailTrimSeconds
                 ? cleanedDurationSeconds - tailTrimSeconds
                 : cleanedDurationSeconds;
-        double clipStartSeconds = 0;
-        double outputDurationSeconds = Math.min(maximumDurationSeconds, durationAfterTailTrim);
-        if (!Double.isFinite(outputDurationSeconds) || outputDurationSeconds <= 0) {
-            throw new IOException("Final video duration is invalid after tail trimming");
+        if (!Double.isFinite(sourceDurationSeconds) || sourceDurationSeconds <= 0) {
+            throw new IOException("No gameplay duration remains after the configured tail trim");
         }
+        List<MoveTimestamp> estimatedMoveTimestamps = estimateMoveTimestamps(moves, cleanedDurationSeconds);
+        List<ClipRange> selectedRanges =
+                selectImportantMomentRanges(importantMoments, estimatedMoveTimestamps, sourceDurationSeconds);
+        List<OutputClipRange> outputRanges = layoutOutputRanges(selectedRanges);
+        double outputDurationSeconds = outputRanges.getLast().outputEndSeconds();
+
+        Path momentDirectory = resolveOrCreateChildDirectory(workingDirectory, "important-moments");
+        Path selectedVideo = momentDirectory.resolve("selected-moments.mp4");
+        validateOutputTarget(selectedVideo, momentDirectory);
+        writeClipManifest(momentDirectory, importantMoments.size(), outputRanges, outputDurationSeconds);
+        extractAndConcatMomentClips(
+                cleanedVideo, selectedVideo, momentDirectory, outputRanges, hasAudio(jobDirectory));
+
         List<MoveTimestamp> moveTimestamps = synchronizeMoves(
-                moves, commentary, cleanedDurationSeconds, clipStartSeconds, outputDurationSeconds);
-        int commentaryCueCount = writeSubtitles(
-                workingDirectory, commentary, moveTimestamps, outputDurationSeconds);
+                estimatedMoveTimestamps, outputRanges, commentary, outputDurationSeconds);
+        int commentaryCueCount = writeSubtitles(workingDirectory, commentary, moveTimestamps, outputDurationSeconds);
         writeMoveTimestamps(workingDirectory, moveTimestamps);
 
         Path outputVideo = outputDirectory.resolve(OUTPUT_FILE_NAME);
         validateOutputTarget(outputVideo, outputDirectory);
-        render(cleanedVideo, workingDirectory, outputVideo, clipStartSeconds, outputDurationSeconds);
+        render(selectedVideo, workingDirectory, outputVideo, 0, outputDurationSeconds);
 
         log.info("Rendered final vertical Short for job {} with {} PGN plies and {} commentary cues",
                 jobId, moveTimestamps.size(), commentaryCueCount);
@@ -203,15 +236,290 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
         return List.copyOf(moves);
     }
 
-    private List<MoveTimestamp> synchronizeMoves(
-            List<PgnMove> moves,
-            CommentaryData commentary,
-            double cleanedDurationSeconds,
-            double clipStartSeconds,
-            double outputDurationSeconds) throws IOException {
-        if (!Double.isFinite(cleanedDurationSeconds) || cleanedDurationSeconds <= 0
-                || !Double.isFinite(outputDurationSeconds) || outputDurationSeconds <= 0) {
+    private List<MoveTimestamp> estimateMoveTimestamps(List<PgnMove> moves, double durationSeconds)
+            throws IOException {
+        if (!Double.isFinite(durationSeconds) || durationSeconds <= 0) {
             throw new IOException("Cleaned gameplay video has an invalid duration");
+        }
+        List<MoveTimestamp> timestamps = new ArrayList<>(moves.size());
+        for (int index = 0; index < moves.size(); index++) {
+            PgnMove move = moves.get(index);
+            double timestamp = durationSeconds * ((index + 1.0) / (moves.size() + 1.0));
+            timestamps.add(new MoveTimestamp(move.ply(), move.san(), timestamp, TIMESTAMP_SOURCE));
+        }
+        return List.copyOf(timestamps);
+    }
+
+    private List<ClipRange> selectImportantMomentRanges(
+            List<ImportantMoment> importantMoments,
+            List<MoveTimestamp> estimatedMoveTimestamps,
+            double sourceDurationSeconds) throws IOException {
+        if (importantMoments == null || importantMoments.isEmpty()) {
+            throw new IOException("Chess Agent analysis does not contain importantMoments; cannot select highlight clips");
+        }
+        Map<Integer, MoveTimestamp> timestampsByPly = new LinkedHashMap<>();
+        estimatedMoveTimestamps.forEach(move -> timestampsByPly.put(move.ply(), move));
+
+        List<MomentCandidate> candidates = new ArrayList<>();
+        for (ImportantMoment moment : importantMoments) {
+            if (moment == null || moment.getPly() <= 0) {
+                throw new IOException("Chess Agent importantMoments contains an invalid ply");
+            }
+            MoveTimestamp moveTimestamp = timestampsByPly.get(moment.getPly());
+            if (moveTimestamp == null) {
+                throw new IOException("Important-moment ply " + moment.getPly()
+                        + " is not present in the Chess Agent PGN");
+            }
+            double momentTimestamp = moveTimestamp.timestampSeconds();
+            if (momentTimestamp < 0 || momentTimestamp >= sourceDurationSeconds) {
+                continue;
+            }
+            double clipStart = Math.max(0, momentTimestamp - momentContextBeforeSeconds);
+            double clipEnd = Math.min(sourceDurationSeconds, momentTimestamp + momentContextAfterSeconds);
+            if (clipEnd > clipStart) {
+                candidates.add(new MomentCandidate(
+                        moment, new ClipRange(clipStart, clipEnd, List.of(moment.getPly()))));
+            }
+        }
+        if (candidates.isEmpty()) {
+            throw new IOException(
+                    "No Chess Agent important moments fall within the gameplay duration available for rendering");
+        }
+
+        candidates.sort(Comparator
+                .comparingInt((MomentCandidate candidate) -> momentPriority(candidate.moment())).reversed()
+                .thenComparing(Comparator.comparingDouble(
+                        (MomentCandidate candidate) -> momentLoss(candidate.moment())).reversed())
+                .thenComparingInt(candidate -> candidate.moment().getPly()));
+
+        List<ClipRange> selectedRanges = new ArrayList<>();
+        for (MomentCandidate candidate : candidates) {
+            List<ClipRange> proposedRanges = new ArrayList<>(selectedRanges);
+            proposedRanges.add(candidate.range());
+            List<ClipRange> mergedRanges = mergeClipRanges(proposedRanges);
+            if (totalDuration(mergedRanges) <= maximumDurationSeconds) {
+                selectedRanges = mergedRanges;
+            }
+        }
+        if (selectedRanges.isEmpty()) {
+            throw new IOException("No important-moment clips fit within the configured maximum duration");
+        }
+        TreeSet<Integer> selectedPlies = new TreeSet<>();
+        selectedRanges.forEach(range -> selectedPlies.addAll(range.importantMomentPlies()));
+        log.info("Selected {} of {} important moments across {} chronological clips",
+                selectedPlies.size(), importantMoments.size(), selectedRanges.size());
+        return List.copyOf(selectedRanges);
+    }
+
+    private int momentPriority(ImportantMoment moment) {
+        String classification = moment.getClassification() == null
+                ? "" : moment.getClassification().toUpperCase(Locale.ROOT);
+        return switch (classification) {
+            case "CHECKMATE" -> 7;
+            case "MISSED_MATE_ESCAPE" -> 6;
+            case "MISSED_MATE" -> 5;
+            case "BLUNDER" -> 4;
+            case "MISTAKE" -> 3;
+            case "FORCED_MATE" -> 2;
+            case "INACCURACY" -> 1;
+            default -> 0;
+        };
+    }
+
+    private double momentLoss(ImportantMoment moment) {
+        Double loss = moment.getLoss();
+        return loss != null && Double.isFinite(loss) ? loss : -1;
+    }
+
+    private List<ClipRange> mergeClipRanges(List<ClipRange> ranges) {
+        List<ClipRange> chronological = new ArrayList<>(ranges);
+        chronological.sort(Comparator.comparingDouble(ClipRange::startSeconds));
+        List<ClipRange> merged = new ArrayList<>();
+        for (ClipRange next : chronological) {
+            if (merged.isEmpty()) {
+                merged.add(next);
+                continue;
+            }
+            ClipRange current = merged.get(merged.size() - 1);
+            if (next.startSeconds() <= current.endSeconds() + 0.000001) {
+                TreeSet<Integer> plies = new TreeSet<>(current.importantMomentPlies());
+                plies.addAll(next.importantMomentPlies());
+                merged.set(merged.size() - 1,
+                        new ClipRange(current.startSeconds(), Math.max(current.endSeconds(), next.endSeconds()),
+                                List.copyOf(plies)));
+            } else {
+                merged.add(next);
+            }
+        }
+        return merged;
+    }
+
+    private double totalDuration(List<ClipRange> ranges) {
+        return ranges.stream().mapToDouble(ClipRange::durationSeconds).sum();
+    }
+
+    private List<OutputClipRange> layoutOutputRanges(List<ClipRange> ranges) throws IOException {
+        if (ranges.isEmpty()) {
+            throw new IOException("No important-moment clips were selected");
+        }
+        List<OutputClipRange> outputRanges = new ArrayList<>(ranges.size());
+        double outputStart = 0;
+        for (ClipRange range : ranges) {
+            double outputEnd = outputStart + range.durationSeconds();
+            outputRanges.add(new OutputClipRange(range, outputStart, outputEnd));
+            outputStart = outputEnd;
+        }
+        return List.copyOf(outputRanges);
+    }
+
+    private boolean hasAudio(Path jobDirectory) throws IOException {
+        Path metadataFile = jobDirectory.resolve("metadata.json");
+        validateRegularFile(metadataFile, jobDirectory, "Saved video metadata was not found");
+        VideoJobMetadata metadata = objectMapper.readValue(metadataFile.toFile(), VideoJobMetadata.class);
+        return metadata != null
+                && metadata.videoMetadata() != null
+                && isPresent(metadata.videoMetadata().getAudioCodec());
+    }
+
+    private void writeClipManifest(
+            Path momentDirectory,
+            int submittedMomentCount,
+            List<OutputClipRange> outputRanges,
+            double durationSeconds) throws IOException {
+        TreeSet<Integer> selectedPlies = new TreeSet<>();
+        List<Map<String, Object>> clips = new ArrayList<>(outputRanges.size());
+        for (OutputClipRange outputRange : outputRanges) {
+            ClipRange sourceRange = outputRange.sourceRange();
+            selectedPlies.addAll(sourceRange.importantMomentPlies());
+            Map<String, Object> clip = new LinkedHashMap<>();
+            clip.put("sourceStartSeconds", sourceRange.startSeconds());
+            clip.put("sourceEndSeconds", sourceRange.endSeconds());
+            clip.put("outputStartSeconds", outputRange.outputStartSeconds());
+            clip.put("outputEndSeconds", outputRange.outputEndSeconds());
+            clip.put("importantMomentPlies", sourceRange.importantMomentPlies());
+            clips.add(clip);
+        }
+        Map<String, Object> manifest = new LinkedHashMap<>();
+        manifest.put("submittedImportantMomentCount", submittedMomentCount);
+        manifest.put("selectedImportantMomentCount", selectedPlies.size());
+        manifest.put("selectedImportantMomentPlies", List.copyOf(selectedPlies));
+        manifest.put("durationSeconds", durationSeconds);
+        manifest.put("clips", clips);
+
+        Path target = momentDirectory.resolve("clip-manifest.json");
+        validateOutputTarget(target, momentDirectory);
+        Path temporaryFile = Files.createTempFile(momentDirectory, ".clip-manifest-", ".json");
+        try {
+            objectMapper.writerWithDefaultPrettyPrinter().writeValue(temporaryFile.toFile(), manifest);
+            moveAtomically(temporaryFile, target);
+        } catch (IOException | RuntimeException exception) {
+            try {
+                Files.deleteIfExists(temporaryFile);
+            } catch (IOException cleanupException) {
+                exception.addSuppressed(cleanupException);
+            }
+            throw exception;
+        }
+    }
+
+    private void extractAndConcatMomentClips(
+            Path cleanedVideo,
+            Path selectedVideo,
+            Path momentDirectory,
+            List<OutputClipRange> outputRanges,
+            boolean includeAudio) throws IOException {
+        Path processLog = momentDirectory.resolve("ffmpeg-process.log");
+        validateOutputTarget(processLog, momentDirectory);
+        Path temporaryOutput = Files.createTempFile(momentDirectory, ".selected-moments-", ".mp4");
+        Process process = null;
+        try {
+            List<String> command = new ArrayList<>(List.of(
+                    ffmpegPath, "-nostdin", "-hide_banner", "-loglevel", "error", "-y"));
+            for (OutputClipRange outputRange : outputRanges) {
+                ClipRange range = outputRange.sourceRange();
+                command.addAll(List.of(
+                        "-ss", Double.toString(range.startSeconds()),
+                        "-t", Double.toString(range.durationSeconds()),
+                        "-i", cleanedVideo.toString()));
+            }
+            command.addAll(List.of(
+                    "-filter_complex", buildMomentConcatFilter(outputRanges.size(), includeAudio)));
+            command.addAll(List.of("-map", "[vout]"));
+            if (includeAudio) {
+                command.addAll(List.of("-map", "[aout]", "-c:a", "aac", "-b:a", "192k"));
+            }
+            command.addAll(List.of(
+                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
+                    "-pix_fmt", "yuv420p", "-movflags", "+faststart", temporaryOutput.toString()));
+
+            process = new ProcessBuilder(command)
+                    .redirectErrorStream(true)
+                    .redirectOutput(processLog.toFile())
+                    .start();
+            boolean completed;
+            try {
+                completed = process.waitFor(ffmpegTimeoutMs, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                destroyAndWait(process);
+                throw new IOException("Interrupted while selecting important-moment clips", exception);
+            }
+            if (!completed) {
+                destroyAndWait(process);
+                throw new IOException("FFmpeg timed out while selecting important-moment clips; see " + processLog);
+            }
+            if (process.exitValue() != 0) {
+                throw new IOException("FFmpeg failed while selecting important-moment clips; see " + processLog);
+            }
+            validateRegularFile(temporaryOutput, momentDirectory, "FFmpeg did not create the selected-moments video");
+            if (Files.size(temporaryOutput) == 0) {
+                throw new IOException("FFmpeg created an empty selected-moments video");
+            }
+            moveAtomically(temporaryOutput, selectedVideo);
+            Files.deleteIfExists(processLog);
+        } catch (IOException | RuntimeException exception) {
+            if (process != null && process.isAlive()) {
+                destroyAndWait(process);
+            }
+            try {
+                Files.deleteIfExists(temporaryOutput);
+            } catch (IOException cleanupException) {
+                exception.addSuppressed(cleanupException);
+            }
+            throw exception;
+        }
+    }
+
+    private String buildMomentConcatFilter(int clipCount, boolean includeAudio) {
+        StringBuilder filter = new StringBuilder();
+        for (int index = 0; index < clipCount; index++) {
+            filter.append('[').append(index).append(":v:0]")
+                    .append("setpts=PTS-STARTPTS[v").append(index).append("];");
+            if (includeAudio) {
+                filter.append('[').append(index).append(":a:0]")
+                        .append("aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS[a")
+                        .append(index).append("];");
+            }
+        }
+        for (int index = 0; index < clipCount; index++) {
+            filter.append("[v").append(index).append(']');
+            if (includeAudio) {
+                filter.append("[a").append(index).append(']');
+            }
+        }
+        return filter.append("concat=n=").append(clipCount)
+                .append(":v=1:a=").append(includeAudio ? 1 : 0)
+                .append("[vout]").append(includeAudio ? "[aout]" : "")
+                .toString();
+    }
+
+    private List<MoveTimestamp> synchronizeMoves(
+            List<MoveTimestamp> estimatedMoveTimestamps,
+            List<OutputClipRange> outputRanges,
+            CommentaryData commentary,
+            double outputDurationSeconds) throws IOException {
+        if (!Double.isFinite(outputDurationSeconds) || outputDurationSeconds <= 0) {
+            throw new IOException("Selected important-moment video has an invalid duration");
         }
         boolean hasIntro = commentary != null && isPresent(commentary.getIntro());
         boolean hasOutro = commentary != null && isPresent(commentary.getOutro());
@@ -220,32 +528,54 @@ public class ShortVideoRenderingFacadeImpl implements ShortVideoRenderingFacade 
         double contentStart = introDuration;
         double contentDuration = Math.max(0, outputDurationSeconds - introDuration - outroDuration);
 
-        List<MoveTimestamp> timestamps = new ArrayList<>(moves.size());
-        for (int index = 0; index < moves.size(); index++) {
-            PgnMove move = moves.get(index);
-            double cleanedTimestamp = cleanedDurationSeconds
-                    * ((index + 1.0) / (moves.size() + 1.0));
-            if (cleanedTimestamp < clipStartSeconds
-                    || cleanedTimestamp >= clipStartSeconds + outputDurationSeconds) {
-                continue;
+        List<MoveTimestamp> timestamps = new ArrayList<>();
+        for (MoveTimestamp move : estimatedMoveTimestamps) {
+            for (OutputClipRange outputRange : outputRanges) {
+                ClipRange sourceRange = outputRange.sourceRange();
+                double sourceTimestamp = move.timestampSeconds();
+                if (sourceTimestamp >= sourceRange.startSeconds()
+                        && sourceTimestamp < sourceRange.endSeconds()) {
+                    double outputTimestamp = outputRange.outputStartSeconds()
+                            + sourceTimestamp - sourceRange.startSeconds();
+                    double timestamp = contentStart
+                            + contentDuration * outputTimestamp / outputDurationSeconds;
+                    timestamps.add(new MoveTimestamp(
+                            move.ply(), move.san(), timestamp, move.timestampSource()));
+                    break;
+                }
             }
-            double clipProgress = (cleanedTimestamp - clipStartSeconds) / outputDurationSeconds;
-            double timestamp = contentStart + contentDuration * clipProgress;
-            timestamps.add(new MoveTimestamp(move.ply(), move.san(), timestamp, TIMESTAMP_SOURCE));
         }
 
+        Map<Integer, MoveTimestamp> selectedMovesByPly = new LinkedHashMap<>();
+        timestamps.forEach(move -> selectedMovesByPly.put(move.ply(), move));
         if (commentary != null && commentary.getCommentary() != null) {
             for (CommentaryItem item : commentary.getCommentary()) {
                 if (item == null || item.ply() <= 0 || !isPresent(item.text())) {
                     throw new IOException("Chess Agent commentary contains an invalid ply or empty text");
                 }
-                if (item.ply() > moves.size()) {
+                if (item.ply() > estimatedMoveTimestamps.size()) {
                     throw new IOException("Commentary ply " + item.ply()
                             + " is not present in the Chess Agent PGN");
+                }
+                if (!selectedMovesByPly.containsKey(item.ply())) {
+                    continue;
                 }
             }
         }
         return List.copyOf(timestamps);
+    }
+
+    private record ClipRange(double startSeconds, double endSeconds, List<Integer> importantMomentPlies) {
+        private double durationSeconds() {
+            return endSeconds - startSeconds;
+        }
+    }
+
+    private record MomentCandidate(ImportantMoment moment, ClipRange range) {
+    }
+
+    private record OutputClipRange(
+            ClipRange sourceRange, double outputStartSeconds, double outputEndSeconds) {
     }
 
     private int writeSubtitles(
